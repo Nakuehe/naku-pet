@@ -163,17 +163,10 @@
         const loading = document.getElementById('loading');
         const setupBanner = document.getElementById('setup-banner');
 
-        // Open settings window
+        // Open settings window (handled by Rust command - no webview ACL needed)
         async function openSettings() {
             try {
-                let win = await window.__TAURI__.window.WebviewWindow.getByLabel('settings');
-                if (win) {
-                    await win.setFocus();
-                } else {
-                    win = new window.__TAURI__.window.WebviewWindow('settings', {
-                        url: 'tauri://localhost/settings.html'
-                    });
-                }
+                await window.__TAURI__.core.invoke('open_settings');
             } catch (err) {
                 console.error('Failed to open settings:', err);
             }
@@ -214,27 +207,67 @@
                 
                 panel.innerHTML = '';
                 if (emails.length === 0) {
-                    panel.innerHTML = '<div style="text-align:center; padding: 20px; color: #888;">No new emails</div>';
+                    const empty = document.createElement('div');
+                    empty.style.textAlign = 'center';
+                    empty.style.padding = '20px';
+                    empty.style.color = '#888';
+                    empty.textContent = 'No new emails';
+                    panel.appendChild(empty);
                 } else {
                     emails.forEach(email => {
                         const item = document.createElement('div');
                         item.className = 'email-item';
-                        item.innerHTML = `
-                            <div class="email-subject">${email.subject}</div>
-                            <div style="font-size: 11px; color: #888;">From: ${email.sender}</div>
-                            <div class="email-summary">${email.summary}</div>
-                            <div class="draft-reply">Draft: ${email.draft_reply}</div>
-                            <div class="actions">
-                                <button class="btn" onclick="approveEmail('${email.id}')">Approve</button>
-                                <button class="btn btn-deny" onclick="denyEmail('${email.id}')">Dismiss</button>
-                            </div>
-                        `;
+
+                        // Build with textContent (never innerHTML) - email content
+                        // is untrusted and must not inject scripts into the webview.
+                        const subject = document.createElement('div');
+                        subject.className = 'email-subject';
+                        subject.textContent = email.subject || '(no subject)';
+
+                        const from = document.createElement('div');
+                        from.style.fontSize = '11px';
+                        from.style.color = '#888';
+                        from.textContent = 'From: ' + (email.sender || 'unknown');
+
+                        const summary = document.createElement('div');
+                        summary.className = 'email-summary';
+                        summary.textContent = email.summary || '';
+
+                        const draft = document.createElement('div');
+                        draft.className = 'draft-reply';
+                        draft.textContent = 'Draft: ' + (email.draft_reply || '');
+
+                        const actions = document.createElement('div');
+                        actions.className = 'actions';
+
+                        const approve = document.createElement('button');
+                        approve.className = 'btn';
+                        approve.textContent = 'Approve';
+                        approve.addEventListener('click', () => approveEmail(email.id));
+
+                        const deny = document.createElement('button');
+                        deny.className = 'btn btn-deny';
+                        deny.textContent = 'Dismiss';
+                        deny.addEventListener('click', () => denyEmail(email.id));
+
+                        actions.appendChild(approve);
+                        actions.appendChild(deny);
+                        item.appendChild(subject);
+                        item.appendChild(from);
+                        item.appendChild(summary);
+                        item.appendChild(draft);
+                        item.appendChild(actions);
                         panel.appendChild(item);
                     });
                 }
                 panel.style.display = 'block';
             } catch (error) {
-                panel.innerHTML = `<div style="text-align:center; color: #ef4444;">Error: ${error}</div>`;
+                panel.innerHTML = '';
+                const err = document.createElement('div');
+                err.style.textAlign = 'center';
+                err.style.color = '#ef4444';
+                err.textContent = 'Error: ' + error;
+                panel.appendChild(err);
                 panel.style.display = 'block';
             } finally {
                 loading.style.display = 'none';

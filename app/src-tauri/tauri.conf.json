@@ -34,7 +34,6 @@
         "installerIcon": "icons/icon.png",
         "headerImage": null,
         "sidebarImage": null,
-        "license": null,
         "languages": ["English"]
       }
     }

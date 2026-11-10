@@ -1,6 +1,5 @@
 //! Naku Core: Gmail & AI Logic
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
@@ -89,19 +88,39 @@ impl AppSettings {
         }
         Ok("Gmail credentials configured".to_string())
     }
+
+    fn gmail_configured(&self) -> bool {
+        !self.gmail_client_id.is_empty() && !self.gmail_refresh_token.is_empty()
+    }
+}
+
+/// Gmail `messages.list` only returns ids, so we must fetch each message separately.
+#[derive(Debug, Serialize, Deserialize)]
+struct GmailListResponse {
+    #[serde(default)]
+    messages: Vec<GmailListMessage>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct GmailListMessage {
+    id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct GmailMessage {
     id: String,
-    snippet: String,
-    payload: GmailPayload,
+    #[serde(default)]
+    thread_id: Option<String>,
+    #[serde(default)]
+    snippet: Option<String>,
+    #[serde(default)]
+    payload: Option<GmailPayload>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct GmailPayload {
+    #[serde(default)]
     headers: Vec<GmailHeader>,
-    body: GmailBody,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -110,14 +129,19 @@ struct GmailHeader {
     value: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct GmailBody {
-    data: Option<String>,
-}
+impl GmailMessage {
+    fn header(&self, name: &str) -> String {
+        self.payload.as_ref()
+            .map(|p| p.headers.iter()
+                .find(|h| h.name.eq_ignore_ascii_case(name))
+                .map(|h| h.value.clone())
+                .unwrap_or_default())
+            .unwrap_or_default()
+    }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct GmailResponse {
-    messages: Vec<GmailMessage>,
+    fn snippet_or_default(&self) -> String {
+        self.snippet.clone().unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -142,32 +166,11 @@ struct OpenRouterChoice {
     message: OpenRouterMessage,
 }
 
-pub async fn fetch_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
-    if !settings.gmail_client_id.is_empty() && !settings.gmail_refresh_token.is_empty() {
-        // Fetch from Gmail API
-        let gmail_emails = fetch_gmail_emails(settings).await;
-        match gmail_emails {
-            Ok(emails) => {
-                // Summarize with OpenRouter
-                if !settings.openrouter_key.is_empty() {
-                    return summarize_emails(&emails, settings).await;
-                }
-                return Ok(emails);
-            }
-            Err(e) => {
-                return Err(format!("Gmail fetch failed: {}", e));
-            }
-        }
-    }
-    Ok(vec![])
-}
-
-async fn fetch_gmail_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
+/// Exchange the refresh token for a short-lived access token.
+async fn gmail_access_token(settings: &AppSettings) -> Result<String, String> {
     let client = reqwest::Client::new();
-    
-    // Exchange refresh token for access token
     let token_url = "https://oauth2.googleapis.com/token";
-    let token_response = client.post(token_url)
+    let response = client.post(token_url)
         .form(&[
             ("grant_type", "refresh_token"),
             ("refresh_token", &settings.gmail_refresh_token),
@@ -177,73 +180,125 @@ async fn fetch_gmail_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>,
         .send()
         .await
         .map_err(|e| format!("Token exchange failed: {}", e))?;
-    
-    let token_data: serde_json::Value = token_response.json()
+
+    let status = response.status();
+    let token_data: serde_json::Value = response.json()
         .await
         .map_err(|e| format!("Failed to parse token response: {}", e))?;
-    
-    let access_token = token_data["access_token"]
+
+    if !status.is_success() {
+        return Err(format!(
+            "Token exchange failed ({}): {}",
+            status,
+            token_data["error_description"].as_str()
+                .or_else(|| token_data["error"].as_str())
+                .unwrap_or("unknown error")
+        ));
+    }
+
+    token_data["access_token"]
         .as_str()
-        .ok_or("No access token in response")?
-        .to_string();
-    
-    // Fetch emails
+        .map(|s| s.to_string())
+        .ok_or("No access token in token response".to_string())
+}
+
+pub async fn fetch_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
+    if settings.gmail_configured() {
+        let gmail_emails = fetch_gmail_emails(settings).await?;
+        if !settings.openrouter_key.is_empty() {
+            return summarize_emails(&gmail_emails, settings).await;
+        }
+        return Ok(gmail_emails);
+    }
+    Ok(vec![])
+}
+
+async fn fetch_gmail_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
+    let access_token = gmail_access_token(settings).await?;
+    let client = reqwest::Client::new();
+
+    // Step 1: list unread message ids. NOTE: list responses contain only
+    // `{id, threadId}` - payload/snippet are never included here.
     let gmail_url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is:unread&maxResults=10";
     let response = client.get(gmail_url)
-        .header("Authorization", format!("Bearer {}", access_token))
+        .bearer_auth(&access_token)
         .send()
         .await
         .map_err(|e| format!("Gmail API request failed: {}", e))?;
-    
+
     if !response.status().is_success() {
         let error_text = response.text().await.unwrap_or_default();
         return Err(format!("Gmail API error: {}", error_text));
     }
-    
-    let gmail_response: GmailResponse = response.json()
+
+    let list: GmailListResponse = response.json()
         .await
-        .map_err(|e| format!("Failed to parse Gmail response: {}", e))?;
-    
+        .map_err(|e| format!("Failed to parse Gmail list response: {}", e))?;
+
+    // Step 2: fetch each message. `format=metadata` returns all headers + snippet.
     let mut emails = Vec::new();
-    
-    for msg in gmail_response.messages {
-        let subject = msg.payload.headers.iter()
-            .find(|h| h.name.to_lowercase() == "subject")
-            .map(|h| h.value.clone())
-            .unwrap_or_default();
-        
-        let sender = msg.payload.headers.iter()
-            .find(|h| h.name.to_lowercase() == "from")
-            .map(|h| h.value.clone())
-            .unwrap_or_default();
-        
-        let body_data = msg.payload.body.data.unwrap_or_default();
-        let decoded_bytes = base64::engine::general_purpose::STANDARD.decode(&body_data)
-            .unwrap_or_default();
-        let decoded_body = String::from_utf8(decoded_bytes)
-            .unwrap_or_default();
-        
+    for listed in list.messages {
+        // Serial requests keep things simple and avoid hammering the API.
+        let detail_url = format!(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata",
+            listed.id
+        );
+        let msg_response = client.get(&detail_url)
+            .bearer_auth(&access_token)
+            .send()
+            .await
+            .map_err(|e| format!("Gmail API request failed: {}", e))?;
+
+        if !msg_response.status().is_success() {
+            let error_text = msg_response.text().await.unwrap_or_default();
+            return Err(format!("Gmail API error: {}", error_text));
+        }
+
+        let msg: GmailMessage = msg_response.json()
+            .await
+            .map_err(|e| format!("Failed to parse Gmail message {}: {}", listed.id, e))?;
+
         emails.push(EmailSummary {
-            id: msg.id,
-            subject,
-            sender,
-            snippet: msg.snippet,
-            summary: decoded_body.chars().take(200).collect(),
+            id: msg.id.clone(),
+            subject: msg.header("Subject"),
+            sender: msg.header("From"),
+            snippet: msg.snippet_or_default(),
+            summary: String::new(), // filled by AI summary, else snippet below
             draft_reply: String::new(),
         });
     }
-    
+
+    // Fall back to the snippet as preview when AI is unavailable.
+    for email in &mut emails {
+        if email.summary.is_empty() {
+            email.summary = email.snippet.clone();
+        }
+    }
+
     Ok(emails)
 }
 
+/// Split scan results into wanted notifications based on toggles.
+pub fn filter_emails(emails: Vec<EmailSummary>, settings: &AppSettings) -> Vec<EmailSummary> {
+    emails.into_iter()
+        .filter(|email| {
+            let from = email.sender.to_lowercase();
+            // Facebook notifications arrive from facebookmail.com, TikTok from tiktok.com.
+            if from.contains("facebookmail.com") || from.contains("facebook.com") {
+                return settings.enable_facebook;
+            }
+            if from.contains("tiktok.com") {
+                return settings.enable_tiktok;
+            }
+            settings.enable_email
+        })
+        .collect()
+}
+
 async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
-    if settings.openrouter_key.is_empty() {
-        return Ok(emails.to_vec());
-    }
-    
     let client = reqwest::Client::new();
     let mut summarized = Vec::new();
-    
+
     for email in emails {
         let prompt = format!(
             "You are a helpful assistant. Summarize this email in one sentence and write a polite draft reply.\n\n\
@@ -253,13 +308,13 @@ async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Re
              Respond in JSON format: {{\"summary\": \"one sentence summary\", \"draft_reply\": \"draft reply text\"}}",
             email.subject, email.sender, email.snippet
         );
-        
+
         let request = OpenRouterRequest {
             model: settings.openrouter_model.clone(),
             messages: vec![
                 OpenRouterMessage {
                     role: "system".to_string(),
-                    content: "You summarize emails and write draft replies. Always respond in valid JSON.".to_string(),
+                    content: "You summarize emails and write draft replies. Respond with only a valid JSON object, no markdown fences or extra text.".to_string(),
                 },
                 OpenRouterMessage {
                     role: "user".to_string(),
@@ -267,148 +322,230 @@ async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Re
                 },
             ],
         };
-        
+
         let response = client.post("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", format!("Bearer {}", settings.openrouter_key))
+            .bearer_auth(&settings.openrouter_key)
             .header("Content-Type", "application/json")
             .json(&request)
             .send()
             .await
             .map_err(|e| format!("OpenRouter request failed: {}", e))?;
-        
+
         if !response.status().is_success() {
             let error_text = response.text().await.unwrap_or_default();
             return Err(format!("OpenRouter error: {}", error_text));
         }
-        
+
         let ai_response: OpenRouterResponse = response.json()
             .await
             .map_err(|e| format!("Failed to parse AI response: {}", e))?;
-        
+
         let content = ai_response.choices.first()
             .map(|c| c.message.content.clone())
             .unwrap_or_default();
-        
-        // Extract JSON from response
-        let json_start = content.find('{').unwrap_or(0);
-        let json_end = content.rfind('}').map(|i| i + 1).unwrap_or(content.len());
-        let json_str = &content[json_start..json_end];
-        
-        let summary_data: serde_json::Value = serde_json::from_str(json_str)
-            .unwrap_or(serde_json::json!({
-                "summary": "Unable to summarize",
-                "draft_reply": "No draft available"
-            }));
-        
+
         summarized.push(EmailSummary {
             id: email.id.clone(),
             subject: email.subject.clone(),
             sender: email.sender.clone(),
             snippet: email.snippet.clone(),
-            summary: summary_data["summary"].as_str().unwrap_or("No summary").to_string(),
-            draft_reply: summary_data["draft_reply"].as_str().unwrap_or("No draft").to_string(),
+            summary: extract_json_field(&content, "summary"),
+            draft_reply: extract_json_field(&content, "draft_reply"),
         });
     }
-    
+
     Ok(summarized)
 }
 
+/// Extract a field from a JSON object possibly embedded in AI prose, e.g.
+/// reasoning models may emit text around the JSON. Falls back to defaults.
+fn extract_json_field(content: &str, field: &str) -> String {
+    let default = if field == "summary" { "Unable to summarize" } else { "No draft available" };
+    let start = match content.find('{') {
+        Some(i) => i,
+        None => return default.to_string(),
+    };
+    let end = content.rfind('}').map(|i| i + 1).unwrap_or(content.len());
+    if end <= start {
+        return default.to_string();
+    }
+    serde_json::from_str::<serde_json::Value>(&content[start..end])
+        .ok()
+        .and_then(|v| v[field].as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| default.to_string())
+}
+
 pub async fn send_email(settings: &AppSettings, email_id: &str, body: &str) -> Result<(), String> {
-    if settings.gmail_client_id.is_empty() || settings.gmail_refresh_token.is_empty() {
+    if !settings.gmail_configured() {
         return Err("Gmail credentials not configured".to_string());
     }
-    
+
+    let access_token = gmail_access_token(settings).await?;
     let client = reqwest::Client::new();
-    
-    // Get access token
-    let token_url = "https://oauth2.googleapis.com/token";
-    let token_response = client.post(token_url)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &settings.gmail_refresh_token),
-            ("client_id", &settings.gmail_client_id),
-            ("client_secret", &settings.gmail_client_secret),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("Token exchange failed: {}", e))?;
-    
-    let token_data: serde_json::Value = token_response.json()
-        .await
-        .map_err(|e| format!("Failed to parse token response: {}", e))?;
-    
-    let access_token = token_data["access_token"]
-        .as_str()
-        .ok_or("No access token")?
-        .to_string();
-    
-    // Get email details
-    let gmail_url = format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{}", email_id);
+
+    // Get message details (metadata format includes all headers + thread id).
+    let gmail_url = format!(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata",
+        email_id
+    );
     let msg_response = client.get(&gmail_url)
-        .header("Authorization", format!("Bearer {}", access_token))
+        .bearer_auth(&access_token)
         .send()
         .await
         .map_err(|e| format!("Gmail API request failed: {}", e))?;
-    
+
+    if !msg_response.status().is_success() {
+        let error_text = msg_response.text().await.unwrap_or_default();
+        return Err(format!("Gmail API error: {}", error_text));
+    }
+
     let msg: GmailMessage = msg_response.json()
         .await
         .map_err(|e| format!("Failed to parse email: {}", e))?;
-    
-    let to = msg.payload.headers.iter()
-        .find(|h| h.name.to_lowercase() == "to")
-        .map(|h| h.value.clone())
-        .unwrap_or_default();
-    
-    let subject = msg.payload.headers.iter()
-        .find(|h| h.name.to_lowercase() == "subject")
-        .map(|h| h.value.clone())
-        .unwrap_or_default();
-    
-    // Create reply message
+
+    // Reply must go to the original sender, not the "To" header (which is us).
+    let to = msg.header("From");
+    if to.is_empty() {
+        return Err("Original message has no From header".to_string());
+    }
+    let msg_id = msg.header("Message-Id");
+    let subject = msg.header("Subject");
+    let thread_id = msg.thread_id.clone();
+
     let reply_body = format!(
-        "----- Original Message -----\nSubject: {}\nFrom: {}\n\n{}",
-        subject, to, body
+        "Hi {},
+
+{}
+
+----- Original message -----
+Subject: {}
+From: {}
+
+{}",
+        sender_display_name(&to), body, subject, to, msg.snippet_or_default()
     );
-    
-    let raw_message = format!(
-        "To: {}\r\nSubject: Re: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}",
-        to, subject, reply_body
+
+    let mut raw_message = format!(
+        "From: me\r\nTo: {}\r\nSubject: Re: {}\r\nContent-Type: text/plain; charset=utf-8\r\n",
+        to, subject
     );
-    
-    // Send reply
+    if !msg_id.is_empty() {
+        // Standard threading headers so the reply lands in the same conversation.
+        raw_message.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", msg_id, msg_id));
+    }
+    raw_message.push_str("\r\n");
+    raw_message.push_str(&reply_body);
+
+    // Gmail send API requires base64url (not standard base64).
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_message.as_bytes());
+
+    let mut send_body = serde_json::json!({ "raw": raw });
+    if let Some(tid) = &thread_id {
+        send_body["threadId"] = serde_json::Value::String(tid.clone());
+    }
+
     let send_url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
-    client.post(send_url)
-        .header("Authorization", format!("Bearer {}", access_token))
+    let send_response = client.post(send_url)
+        .bearer_auth(&access_token)
         .header("Content-Type", "application/json")
-        .json(&serde_json::json!({
-            "raw": base64::engine::general_purpose::STANDARD.encode(&raw_message)
-        }))
+        .json(&send_body)
         .send()
         .await
         .map_err(|e| format!("Failed to send email: {}", e))?;
-    
-    // Mark as read
-    let mark_url = format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{}/modify", email_id);
-    client.post(&mark_url)
-        .header("Authorization", format!("Bearer {}", access_token))
-        .json(&serde_json::json!({
-            "removeLabelIds": ["UNREAD"]
-        }))
+
+    if !send_response.status().is_success() {
+        let status = send_response.status();
+        let error_text = send_response.text().await.unwrap_or_default();
+        return Err(format!("Failed to send email ({}): {}", status, error_text));
+    }
+
+    // Only mark as read once the reply actually went out.
+    let mark_url = format!(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}/modify",
+        email_id
+    );
+    let mark_response = client.post(&mark_url)
+        .bearer_auth(&access_token)
+        .header("Content-Type", "application/json")
+        .json(&serde_json::json!({ "removeLabelIds": ["UNREAD"] }))
         .send()
         .await
         .map_err(|e| format!("Failed to mark as read: {}", e))?;
-    
+
+    if !mark_response.status().is_success() {
+        let status = mark_response.status();
+        let error_text = mark_response.text().await.unwrap_or_default();
+        return Err(format!("Failed to mark as read ({}): {}", status, error_text));
+    }
+
     Ok(())
+}
+
+fn sender_display_name(from: &str) -> String {
+    let from = from.trim();
+    match from.find('<') {
+        Some(idx) if from.ends_with('>') => from[..idx].trim().to_string(),
+        _ => from.to_string()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_settings_default() {
         let settings = AppSettings::default();
         assert!(settings.openrouter_key.is_empty());
         assert_eq!(settings.openrouter_model, "qwen/qwen3-32b");
+    }
+
+    #[test]
+    fn test_extract_json_field() {
+        assert_eq!(extract_json_field("{\"summary\": \"hey\", \"draft_reply\": \"yo\"}", "summary"), "hey");
+        assert_eq!(extract_json_field("blah ichter {\"summary\": \"hey\"}#", "summary"), "hey");
+        assert_eq!(extract_json_field("no json here", "summary"), "Unable to summarize");
+        assert_eq!(extract_json_field("{\"summary\": \"a}", "summary"), "Unable to summarize");
+    }
+
+    #[test]
+    fn test_sender_display_name() {
+        assert_eq!(sender_display_name("John Doe <j@d.com>"), "John Doe");
+        assert_eq!(sender_display_name("j@d.com"), "j@d.com");
+    }
+
+    #[test]
+    fn test_filter_emails() {
+        let make = |id: &str, sender: &str| EmailSummary {
+            id: id.into(),
+            subject: "".into(),
+            sender: sender.into(),
+            snippet: "".into(),
+            summary: "".into(),
+            draft_reply: "".into(),
+        };
+        let all = vec![
+            make("1", "no-reply@facebookmail.com"),
+            make("2", "no-reply@tiktok.com"),
+            make("3", "someone@example.com"),
+        ];
+
+        // Default: plain email on, FB/TikTok off -> only normal email kept
+        let settings = AppSettings::default();
+        let got = filter_emails(all.clone(), &settings);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "3");
+
+        // All sources on -> everything kept
+        let mut settings = AppSettings::default();
+        settings.enable_facebook = true;
+        settings.enable_tiktok = true;
+        assert_eq!(filter_emails(all.clone(), &settings).len(), 3);
+
+        // All sources off -> nothing shown
+        let mut settings = AppSettings::default();
+        settings.enable_email = false;
+        assert!(filter_emails(all, &settings).is_empty());
     }
 }
