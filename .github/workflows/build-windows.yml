@@ -1,0 +1,39 @@
+name: Build Naku Pet (Windows)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2"
+      
+      - name: Install dependencies
+        run: |
+          choco install llvm
+          choco install ninja
+      
+      - name: Build Windows app
+        working-directory: app/src-tauri
+        run: cargo tauri build --target x86_64-pc-windows-msvc
+      
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: naku-pet-windows-installer
+          path: |
+            app/src-tauri/target/release/bundle/nsis/Naku Pet_*_x64-setup.exe
+            app/src-tauri/target/release/bundle/msi/Naku_Pet_*_x64.msi
