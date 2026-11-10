@@ -1,9 +1,12 @@
-name: Build Naku Pet (Windows)
+name: Build & Release Naku Pet (Windows)
 
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -25,15 +28,42 @@ jobs:
         run: |
           choco install llvm
           choco install ninja
+          choco install wget
       
       - name: Build Windows app
         working-directory: app/src-tauri
         run: cargo tauri build --target x86_64-pc-windows-msvc
       
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
+      - name: Create GitHub Release
+        id: create_release
+        uses: softprops/action-gh-release@v1
         with:
-          name: naku-pet-windows-installer
-          path: |
+          tag_name: v0.1.0
+          name: Naku Pet v0.1.0
+          body: |
+            ## Naku Pet - Windows Installer
+            
+            ### Features
+            - 🐾 Floating pet UI on desktop
+            - 📧 Gmail email monitoring & summarization
+            - 🤖 AI-powered draft replies (OpenRouter)
+            - ⚙️ Settings window for API configuration
+            
+            ### Installation
+            1. Download `NakuPet_0.1.0_x64-setup.exe`
+            2. Run the installer
+            3. Launch Naku Pet from Start Menu
+            
+            ### Setup Required
+            - Gmail API credentials (OAuth2)
+            - OpenRouter API key
+            
+            ### How to configure
+            1. Open Naku Pet
+            2. Click ⚙ button
+            3. Enter your API keys
+            4. Click "Test Connection"
+          files: |
             app/src-tauri/target/release/bundle/nsis/Naku Pet_*_x64-setup.exe
-            app/src-tauri/target/release/bundle/msi/Naku_Pet_*_x64.msi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
