@@ -158,10 +158,11 @@ async fn ensure_model(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn speak_line(settings: State<'_, SettingsState>, text: String) -> Result<(), String> {
+fn speak_line(settings: State<'_, SettingsState>, text: String, voice: Option<String>) -> Result<(), String> {
     let s = settings.lock().unwrap();
     if s.tts_enabled {
-        speak(&text, &s.tts_voice)?;
+        let v = voice.unwrap_or_else(|| s.tts_voice.clone());
+        speak(&text, &v)?;
     }
     Ok(())
 }

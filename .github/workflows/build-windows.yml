@@ -66,6 +66,6 @@ jobs:
             - Gmail API credentials (OAuth2)
             - OpenRouter API key
           files: |
-            app/src-tauri/target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

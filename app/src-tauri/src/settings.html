@@ -213,6 +213,7 @@
     <div style="margin-top: 20px;">
         <button class="btn btn-primary" onclick="saveSettings()">Save Settings</button>
         <button class="btn btn-secondary" onclick="testConnection()">Test Connection</button>
+        <button class="btn btn-secondary" onclick="testVoice()">Test Voice</button>
         <div id="status" class="status"></div>
     </div>
 
@@ -269,6 +270,21 @@
                 showStatus(result, 'success');
             } catch (err) {
                 showStatus('Connection test failed: ' + err, 'error');
+            }
+        }
+
+        // Test voice - dùng đúng voice đang gõ trong form (không cần save)
+        async function testVoice() {
+            showStatus('Đang phát gióng...', 'success');
+            try {
+                const voice = document.getElementById('tts-voice').value || 'Linh';
+                await window.__TAURI__.core.invoke('speak_line', {
+                    text: 'Xin chào, mình là Naku đây!',
+                    voice: voice
+                });
+                showStatus('✓ Đã phát giọng "' + voice + '" - nếu không nghe tiếng, kiểm tra volume/công tắc âm lượng thiết bị', 'success');
+            } catch (e) {
+                showStatus('Lỗi TTS: ' + e, 'error');
             }
         }
 

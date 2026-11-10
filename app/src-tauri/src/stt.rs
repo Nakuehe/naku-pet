@@ -1,10 +1,11 @@
 //! Pet nghe lệnh voice: whisper.cpp local + cpal (micro), tiếng Việt.
 //!
-//! Kiến trúc: một thread riêng ("audio thread") sở hữu cpal::Stream
-//! (CoreAudio yêu cầu tạo/drop stream trên cùng thread) và chạy transcribe
-//! định kỳ. Tauri commands gửi Start/Stop qua mpsc channel.
+//! Thread "naku-audio" sở hữu cpal::Stream (CoreAudio yêu cầu tạo/drop
+//! stream trên cùng thread) và chạy transcribe định kỳ 1.5s/lượt.
+//! Tauri commands gửi Start/Stop qua mpsc channel.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,7 +13,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const SAMPLE_RATE: u32 = 16_000;
 /// Từ khóa đánh thức - chấp nhận nhiều biến thể whisper trả về.
-const WAKE_WORDS: [&str; 3] = ["naku", "na ku", "na cu"];
+const WAKE_WORDS: [&str; 8] = [
+    "naku", "na ku", "na cu", "naco", "nako", "na co", "nak", "meo naku",
+];
 
 pub fn model_path() -> PathBuf {
     let dir = dirs::config_dir()
@@ -49,13 +52,11 @@ pub async fn download_model(app: &AppHandle) -> Result<(), String> {
     use std::io::Write;
     let mut file = std::fs::File::create(&tmp)
         .map_err(|e| format!("Cannot create model file: {}", e))?;
-    let chunk_size = 1024 * 1024;
-    let mut written = 0u64;
-    for chunk in bytes.chunks(chunk_size) {
+    for (i, chunk) in bytes.chunks(1_048_576).enumerate() {
         file.write_all(chunk).map_err(|e| format!("Write failed: {}", e))?;
-        written += chunk.len() as u64;
-        if total > 0 {
-            let _ = app.emit("stt-download", (written, total));
+        let written = ((i + 1) * 1_048_576) as u64;
+        if total > 0 && written % (16 * 1_048_576) < 1_048_576 {
+            let _ = app.emit("stt-download", (written.min(total), total));
         }
     }
     drop(file);
@@ -83,6 +84,7 @@ fn ensure_ctx() -> Result<&'static whisper_rs::WhisperContext, String> {
 }
 
 fn transcribe(samples: &[f32]) -> Result<String, String> {
+    let t0 = Instant::now();
     let ctx = ensure_ctx()?;
     let mut state = ctx.create_state()
         .map_err(|e| format!("Whisper state failed: {}", e))?;
@@ -103,7 +105,9 @@ fn transcribe(samples: &[f32]) -> Result<String, String> {
             text.push(' ');
         }
     }
-    Ok(text.trim().to_lowercase())
+    let text = text.trim().to_lowercase();
+    eprintln!("[naku] STT {:?} -> {:?}", t0.elapsed(), text);
+    Ok(text)
 }
 
 enum Msg {
@@ -114,7 +118,6 @@ enum Msg {
 pub struct VoiceEngine {
     tx: Mutex<Sender<Msg>>,
     listening: Arc<Mutex<bool>>,
-    last_transcript: Arc<Mutex<String>>,
 }
 
 impl VoiceEngine {
@@ -126,21 +129,12 @@ impl VoiceEngine {
     pub fn is_listening(&self) -> bool {
         *self.listening.lock().unwrap()
     }
-    /// Transcript tiếng Việt gần nhất (cho UI/debug)
-    pub fn last_transcript(&self) -> String {
-        self.last_transcript.lock().unwrap().clone()
-    }
 }
 
 fn pet_reply(app: &AppHandle, text: &str) {
-    let ok = naku_core::AppSettings::load()
-        .map(|s| s.tts_enabled)
-        .unwrap_or(true);
-    if ok {
-        let say = naku_core::AppSettings::load()
-            .map(|s| s.tts_voice)
-            .unwrap_or_else(|_| "Linh".to_string());
-        if let Err(e) = naku_core::voice::speak(text, &say) {
+    let s = naku_core::AppSettings::load().unwrap_or_default();
+    if s.tts_enabled {
+        if let Err(e) = naku_core::voice::speak(text, &s.tts_voice) {
             eprintln!("[naku] TTS: {e}");
         }
     }
@@ -149,175 +143,170 @@ fn pet_reply(app: &AppHandle, text: &str) {
     }
 }
 
-/// Khởi audio thread lúc setup. Trả engine cho state.
-pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
-    let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
-    let listening = Arc::new(Mutex::new(false));
-    let last_transcript = Arc::new(Mutex::new(String::new()));
-    let listening2 = listening.clone();
-    let last2 = last_transcript.clone();
+enum Command {
+    ShowPanel,
+    Stop,
+    Web { url: String, label: String },
+}
 
-    std::thread::Builder::new()
-        .name("naku-audio".into())
-        .spawn({
-            // Clone cho audio thread; bản gốc giữ lại cho VoiceEngine
-            let tx = tx.clone();
-            move || {
-            use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+/// Bảng site phổ biến: (keywords, url, tên để pet nói)
+const SITES: &[(&[&str], &str, &str)] = &[
+    (&["facebook", "face"], "https://www.facebook.com/", "Facebook"),
+    (&["tiktok", "ti toan"], "https://www.tiktok.com/", "TikTok"),
+    (&["youtube"], "https://www.youtube.com/", "YouTube"),
+    (&["google"], "https://www.google.com/", "Google"),
+    (&["gmail"], "https://mail.google.com/", "Gmail"),
+    (&["zalo"], "https://chat.zalo.me/", "Zalo"),
+    (&["messenger"], "https://www.messenger.com/", "Messenger"),
+    (&["instagram"], "https://www.instagram.com/", "Instagram"),
+    (&["github"], "https://github.com/", "GitHub"),
+    (&["shopee"], "https://shopee.vn/", "Shopee"),
+    (&["lazada"], "https://www.lazada.vn/", "Lazada"),
+    (&["discord"], "https://discord.com/app", "Discord"),
+    (&["spotify"], "https://open.spotify.com/", "Spotify"),
+    (&["netflix"], "https://www.netflix.com/", "Netflix"),
+    (&["tinder"], "https://tinder.com/", "Tinder"),
+];
 
-            let host = cpal::default_host();
-            let device = match host.default_input_device() {
-                Some(d) => d,
-                None => {
-                    eprintln!("[naku] no microphone (default_input_device) found");
-                    return;
-                }
-            };
-            let src_rate = device
-                .default_input_config()
-                .map(|c| c.sample_rate().0)
-                .unwrap_or(SAMPLE_RATE);
-            let step = (src_rate / SAMPLE_RATE).max(1) as usize;
-
-            let buffer: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
-            let decim: Arc<std::sync::atomic::AtomicUsize> = Arc::new(
-                std::sync::atomic::AtomicUsize::new(0)
-            );
-            let buffer2 = buffer.clone();
-            let decim2 = decim.clone();
-
-            let mut stream: Option<cpal::Stream> = None;
-            let mut woke_at: Option<Instant> = None;
-            let window_secs = 4usize;
-
-            let make_stream = || {
-                let cfg = device.default_input_config()
-                    .map_err(|e| format!("No input config: {}", e))?;
-                let buf2 = buffer2.clone();
-                let d2 = decim2.clone();
-                device
-                    .build_input_stream(
-                        &cfg.clone().into(),
-                        move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                            let mut b = buf2.lock().unwrap();
-                            let mut c = d2.load(std::sync::atomic::Ordering::Relaxed);
-                            for &s in data {
-                                c += 1;
-                                if c >= step {
-                                    c = 0;
-                                    b.push(s);
-                                }
-                            }
-                            d2.store(c, std::sync::atomic::Ordering::Relaxed);
-                            let max = SAMPLE_RATE as usize * 10;
-                            if b.len() > max {
-                                let cut = b.len() - max;
-                                b.drain(0..cut);
-                            }
-                        },
-                        |err| eprintln!("[naku] capture error: {err}"),
-                        None,
-                    )
-                    .map_err(|e| format!("Stream build failed: {}", e))
-            };
-
-            loop {
-                match rx.try_recv() {
-                    Ok(Msg::Start) => {
-                        if stream.is_none() {
-                            match make_stream() {
-                                Ok(s) => {
-                                    if s.play().is_ok() {
-                                        *listening2.lock().unwrap() = true;
-                                        stream = Some(s);
-                                        if let Some(win) = app.get_webview_window("pet") {
-                                            let _ = win.emit("listening-mode", true);
-                                        }
-                                    }
-                                }
-                                Err(e) => eprintln!("[naku] {e}"),
-                            }
-                        }
-                    }
-                    Ok(Msg::Stop) => {
-                        if let Some(s) = stream.take() {
-                            drop(s);
-                        }
-                        *listening2.lock().unwrap() = false;
-                        woke_at = None;
-                        if let Some(win) = app.get_webview_window("pet") {
-                            let _ = win.emit("listening-mode", false);
-                        }
-                    }
-                    Err(TryRecvError::Disconnected) => break,
-                    Err(TryRecvError::Empty) => {}
-                }
-
-                if !*listening2.lock().unwrap() {
-                    std::thread::sleep(Duration::from_millis(200));
-                    continue;
-                }
-
-                // Đang nghe: transcribe window 4s mỗi ~2s
-                std::thread::sleep(Duration::from_millis(1500));
-                let window: Vec<f32> = {
-                    let b = buffer.lock().unwrap();
-                    b.iter()
-                        .rev()
-                        .take(SAMPLE_RATE as usize * window_secs)
-                        .rev()
-                        .cloned()
-                        .collect()
-                };
-                if window.len() < SAMPLE_RATE as usize * 2 {
-                    continue; // chưa đủ tối thiểu 2s tiếng
-                }
-
-                match transcribe(&window) {
-                    Ok(text) => {
-                        if text.len() < 2 {
-                            continue;
-                        }
-                        *last2.lock().unwrap() = text.clone();
-                        if let Some(win) = app.get_webview_window("pet") {
-                            let _ = win.emit("user-said", text.clone());
-                        }
-
-                        // Xử lý wake + lệnh
-                        if let Some(t) = woke_at {
-                            if t.elapsed() > Duration::from_secs(9) {
-                                woke_at = None; // hết thời gian chờ lệnh
-                            }
-                        }
-                        let waiting = woke_at.is_some();
-                        if !waiting {
-                            // Đang idle: tìm wake word, rồi chờ lệnh sau wake
-                            if WAKE_WORDS.iter().any(|w| text.contains(w)) {
-                                eprintln!("[naku] wake!");
-                                if let Some(cmd) = parse_command(&text) {
-                                    execute_command(&app, &tx, cmd);
-                                } else {
-                                    pet_reply(&app, "Dạ, em nghe rồi!");
-                                }
-                                woke_at = Some(Instant::now());
-                            }
-                        } else if let Some(cmd) = parse_command(&text) {
-                            // Đang chờ lệnh sau wake
-                            woke_at = None;
-                            execute_command(&app, &tx, cmd);
-                        }
-                    }
-                    Err(e) => eprintln!("[naku] STT: {e}"),
-                }
-            }
+/// Mở trang web bất kỳ: "mở X" hoặc "tìm X trên google".
+/// Không biết X -> tìm Google (kết quả sẽ chứa site cần mở).
+fn parse_web(text: &str) -> Option<Command> {
+    // "tìm ... trên google" / "search ..."
+    if text.contains("google") || text.contains("search") || text.contains("tìm") {
+        let q = extract_search_query(text);
+        if !q.is_empty() {
+            let u = format!("https://www.google.com/search?q={}", percent_encode(&q));
+            return Some(Command::Web { url: u, label: format!("Google: {}", q) });
         }
-        })
-        .expect("audio thread spawn");
+    }
 
-    VoiceEngine {
-        tx: Mutex::new(tx),
-        listening,
-        last_transcript,
+    // "mở <tên web>"
+    let idx = text.find("mở").or_else(|| text.find("mo "))?;
+    let tail = text[idx..].trim_start_matches("mở").trim();
+    let tail = tail.replace("cho tôi", "")
+        .replace("cho minh", "")
+        .trim()
+        .to_string();
+    if tail.is_empty() {
+        return None;
+    }
+
+    for (keys, url, label) in SITES {
+        if keys.iter().any(|k| tail.contains(k)) {
+            return Some(Command::Web { url: url.to_string(), label: label.to_string() });
+        }
+    }
+
+    // Không trong bảng -> Google search theo tên (percent-encode)
+    let q = tail.chars().take(80).collect::<String>();
+    let u = format!("https://www.google.com/search?q={}", percent_encode(&q));
+    Some(Command::Web { url: u, label: format!("Google: {}", q) })
+}
+
+fn extract_search_query(text: &str) -> String {
+    let t = text.replace("cho tôi", "").replace("search", "").trim().to_string();
+    // Bỏ cụm "trên google"/"on google"/"google" ở đuôi
+    let cut_positions = ["trên google", "tren google", "on google", "google"];
+    let mut q = t.clone();
+    for c in cut_positions {
+        if let Some(i) = q.find(c) {
+            q = q[..i].trim_end().to_string();
+        }
+    }
+    // Bỏ "tìm"/"tim" ở đầu
+    q = q.trim_start_matches("tìm").trim_start_matches("tim").trim().to_string();
+    q.chars()
+        .filter(|ch| !ch.is_whitespace() || ch.is_whitespace())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(60)
+        .collect()
+}
+
+/// Percent-encode UTF-8 đơn giản (an toàn cho URL query)
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b' ' => out.push_str("+"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn parse_command(text: &str) -> Option<Command> {
+    if text.contains("dừng") || text.contains("ngừng") || text.contains("dung nghe")
+        || text.contains("dừng nghe") || text.contains("stop")
+    {
+        return Some(Command::Stop);
+    }
+    if text.contains("email") || text.contains("em ail") || text.contains("mail")
+        || text.contains("thông") || text.contains("thong")
+    {
+        return Some(Command::ShowPanel);
+    }
+    parse_web(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_percent_encode() {
+        assert_eq!(percent_encode("a b"), "a+b");
+        assert_eq!(percent_encode("naku.pet~ok"), "naku.pet~ok");
+        // "è" = C3 A8
+        assert_eq!(percent_encode("èx"), "%C3%A8x");
+    }
+
+    #[test]
+    fn test_parse_web_known_site() {
+        if let Some(Command::Web { url, label }) = parse_web("naku mở youtube cho tôi") {
+            assert!(url.contains("youtube.com"));
+            assert_eq!(label, "YouTube");
+        } else {
+            panic!("expect web command");
+        }
+    }
+
+    #[test]
+    fn test_parse_web_unknown_goes_google() {
+        if let Some(Command::Web { url, .. }) = parse_web("mở nhà hàng pizza 4licks") {
+            assert!(url.starts_with("https://www.google.com/search?q="));
+        } else {
+            panic!("expect google fallback");
+        }
+    }
+
+    #[test]
+    fn test_parse_stop_keyword() {
+        assert!(matches!(parse_command("naku dừng nghe đi"), Some(Command::Stop)));
+        assert!(matches!(parse_command("naku mở email nha"), Some(Command::ShowPanel)));
+        assert!(parse_command("xin chào buổi sáng an lành đi nha").is_none());
+    }
+}
+
+/// Mở URL đa nền tảng: macOS `open`, Windows `start`, Linux `xdg-open`
+fn open_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn().map(|_| ())
+    }
+    #[cfg(windows)]
+    {
+        // `start` cần một window title rỗng [] đứng trước URL khi URL là chuỗi trích dẫn
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ())
     }
 }
 
@@ -329,17 +318,14 @@ fn execute_command(app: &AppHandle, tx: &Sender<Msg>, cmd: Command) {
             }
             pet_reply(app, "Dạ, em mở thông báo đây.");
         }
-        Command::Facebook => {
-            let _ = std::process::Command::new("open")
-                .arg("https://www.facebook.com/")
-                .spawn();
-            pet_reply(app, "Dạ, em mở Facebook đây.");
-        }
-        Command::TikTok => {
-            let _ = std::process::Command::new("open")
-                .arg("https://www.tiktok.com/foryou")
-                .spawn();
-            pet_reply(app, "Dạ, em mở TikTok đây.");
+        Command::Web { url, label } => {
+            match open_url(&url) {
+                Ok(_) => pet_reply(app, &format!("Dạ, em mở {} đây.", label)),
+                Err(e) => {
+                    eprintln!("[naku] open url failed: {e}");
+                    pet_reply(app, "Dạ, em không mở được trang đó.");
+                }
+            }
         }
         Command::Stop => {
             pet_reply(app, "Dạ, em dừng nghe ở đây nha.");
@@ -348,30 +334,217 @@ fn execute_command(app: &AppHandle, tx: &Sender<Msg>, cmd: Command) {
     }
 }
 
-enum Command {
-    ShowPanel,
-    Facebook,
-    TikTok,
-    Stop,
-}
+/// Khởi audio thread lúc setup. Trả engine cho state.
+pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
+    let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
+    let listening = Arc::new(Mutex::new(false));
+    let listening2 = listening.clone();
+    let last_transcript: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let last2 = last_transcript.clone();
 
-fn parse_command(text: &str) -> Option<Command> {
-    let t = text;
-    if t.contains("dừng") || t.contains("ngừng") || t.contains("dung nghe")
-        || t.contains("stop")
-    {
-        return Some(Command::Stop);
+    std::thread::Builder::new()
+        .name("naku-audio".into())
+        .spawn({
+            // Clone cho audio thread; bản gốc giữ lại cho VoiceEngine
+            let tx = tx.clone();
+            move || {
+                use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+                let host = cpal::default_host();
+                let device = match host.default_input_device() {
+                    Some(d) => d,
+                    None => {
+                        eprintln!("[naku] no microphone (default_input_device) found");
+                        return;
+                    }
+                };
+
+                // Bộ đếm decimate: khi stream 16k trực tiếp -> step = 1;
+                // khi fallback dùng default-rate -> step = rate/16000.
+                let step1: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+                let step_holder = step1.clone();
+
+                let buffer: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+                let counter: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+
+                let make_stream = || -> Result<cpal::Stream, String> {
+                    let want16k = cpal::StreamConfig {
+                        channels: 1,
+                        sample_rate: cpal::SampleRate(SAMPLE_RATE),
+                        buffer_size: cpal::BufferSize::Default,
+                    };
+                    step_holder.store(1, Ordering::Relaxed);
+                    counter.store(0, Ordering::Relaxed);
+                    let buf = buffer.clone();
+                    let cnt = counter.clone();
+                    let stp = step_holder.clone();
+                    let data_cb = move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        let st = stp.load(Ordering::Relaxed);
+                        if st <= 1 {
+                            buf.lock().unwrap().extend_from_slice(data);
+                            return;
+                        }
+                        let mut b = buf.lock().unwrap();
+                        let mut c = cnt.load(Ordering::Relaxed);
+                        for &s in data {
+                            c += 1;
+                            if c >= st {
+                                c = 0;
+                                b.push(s);
+                            }
+                        }
+                        cnt.store(c, Ordering::Relaxed);
+                    };
+                    let w2 = want16k.clone();
+                    match device.build_input_stream(&w2, data_cb, |err| {
+                        eprintln!("[naku] capture error: {err}");
+                    }, None) {
+                        Ok(s) => {
+                            eprintln!("[naku] capture @16000Hz OK");
+                            return Ok(s);
+                        }
+                        Err(e) => {
+                            eprintln!("[naku] 16kHz build failed ({e}), fallback default-rate");
+                        }
+                    }
+                    // Fallback: default config + decimate
+                    let cfg = device.default_input_config()
+                        .map_err(|e| format!("No input config: {}", e))?;
+                    let st = (cfg.sample_rate().0 / SAMPLE_RATE).max(1) as usize;
+                    step_holder.store(st, Ordering::Relaxed);
+                    counter.store(0, Ordering::Relaxed);
+                    let buf = buffer.clone();
+                    let cnt = counter.clone();
+                    let stp = step_holder.clone();
+                    let data_cb = move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        let stv = stp.load(Ordering::Relaxed);
+                        let mut b = buf.lock().unwrap();
+                        let mut c = cnt.load(Ordering::Relaxed);
+                        for &s in data {
+                            c += 1;
+                            if c >= stv {
+                                c = 0;
+                                b.push(s);
+                            }
+                        }
+                        cnt.store(c, Ordering::Relaxed);
+                    };
+                    device
+                        .build_input_stream(&cfg.clone().into(), data_cb, |err| {
+                            eprintln!("[naku] capture error: {err}");
+                        }, None)
+                        .map_err(|e| format!("Stream build failed: {e}"))
+                };
+
+                let mut stream: Option<cpal::Stream> = None;
+                let mut woke_at: Option<Instant> = None;
+                let window_secs = 4usize;
+
+                loop {
+                    match rx.try_recv() {
+                        Ok(Msg::Start) => {
+                            if stream.is_none() {
+                                match make_stream() {
+                                    Ok(s) => {
+                                        if s.play().is_ok() {
+                                            *listening2.lock().unwrap() = true;
+                                            stream = Some(s);
+                                            eprintln!("[naku] listening mode ON");
+                                            let _ = listening2.clone();
+                                            if let Some(win) = app.get_webview_window("pet") {
+                                                let _ = win.emit("listening-mode", true);
+                                            }
+                                            pet_reply(&app, "Dạ, em bật chế độ nghe rồi nha!");
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[naku] make_stream: {e}");
+                                        if let Some(win) = app.get_webview_window("pet") {
+                                            let _ = win.emit("pet-said", format!("Không mở được micro: {e}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Msg::Stop) => {
+                            if let Some(s) = stream.take() {
+                                drop(s);
+                            }
+                            *listening2.lock().unwrap() = false;
+                            woke_at = None;
+                            eprintln!("[naku] listening mode OFF");
+                            if let Some(win) = app.get_webview_window("pet") {
+                                let _ = win.emit("listening-mode", false);
+                            }
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => {}
+                    }
+
+                    if !*listening2.lock().unwrap() {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+
+                    // Đang nghe: transcribe window 4s mỗi ~2s
+                    std::thread::sleep(Duration::from_millis(1500));
+                    let window: Vec<f32> = {
+                        let b = buffer.lock().unwrap();
+                        b.iter()
+                            .rev()
+                            .take(SAMPLE_RATE as usize * window_secs)
+                            .rev()
+                            .cloned()
+                            .collect()
+                    };
+                    if window.len() < SAMPLE_RATE as usize * 2 {
+                        eprintln!("[naku] buffer nhỏ ({}) - chưa đủ 2s", window.len());
+                        continue;
+                    }
+
+                    match transcribe(&window) {
+                        Ok(text) => {
+                            if text.len() < 2 {
+                                continue;
+                            }
+                            *last2.lock().unwrap() = text.clone();
+                            if let Some(win) = app.get_webview_window("pet") {
+                                let _ = win.emit("user-said", text.clone());
+                            }
+
+                            // Hết thời hạn chờ lệnh (9s)
+                            if let Some(t) = woke_at {
+                                if t.elapsed() > Duration::from_secs(9) {
+                                    woke_at = None;
+                                }
+                            }
+                            let waiting = woke_at.is_some();
+                            if !waiting {
+                                // Idle: dò wake word
+                                if WAKE_WORDS.iter().any(|w| text.contains(w)) {
+                                    eprintln!("[naku] wake word detected!");
+                                    if let Some(cmd) = parse_command(&text) {
+                                        execute_command(&app, &tx, cmd);
+                                    } else {
+                                        pet_reply(&app, "Dạ, em nghe rồi!");
+                                    }
+                                    woke_at = Some(Instant::now());
+                                }
+                            } else if let Some(cmd) = parse_command(&text) {
+                                // Đang chờ lệnh sau wake
+                                woke_at = None;
+                                execute_command(&app, &tx, cmd);
+                            }
+                        }
+                        Err(e) => eprintln!("[naku] STT: {e}"),
+                    }
+                }
+            }
+        })
+        .expect("audio thread spawn");
+
+    VoiceEngine {
+        tx: Mutex::new(tx),
+        listening,
     }
-    if t.contains("email") || t.contains("em ail") || t.contains("mail") || t.contains("thông")
-        || t.contains("thong")
-    {
-        return Some(Command::ShowPanel);
-    }
-    if t.contains("facebook") || t.contains("face") {
-        return Some(Command::Facebook);
-    }
-    if t.contains("tiktok") || t.contains("ti can toan") || t.contains("ti toan") {
-        return Some(Command::TikTok);
-    }
-    None
 }
