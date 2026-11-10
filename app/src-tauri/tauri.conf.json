@@ -43,7 +43,7 @@
     ],
     "windows": {
       "nsis": {
-        "installerIcon": "icons/icon.png",
+        "installerIcon": "icons/icon.ico",
         "headerImage": null,
         "sidebarImage": null,
         "languages": ["English"]
