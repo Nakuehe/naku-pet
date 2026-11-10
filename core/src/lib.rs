@@ -1,5 +1,9 @@
 //! Naku Core: Gmail & AI Logic
 
+pub mod voice;
+
+pub use voice::{list_voices, speak};
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 
@@ -23,7 +27,14 @@ pub struct AppSettings {
     pub enable_email: bool,
     pub enable_facebook: bool,
     pub enable_tiktok: bool,
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+    #[serde(default = "default_true")]
+    pub tts_enabled: bool,
 }
+
+fn default_tts_voice() -> String { "Linh".to_string() }
+fn default_true() -> bool { true }
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -36,6 +47,8 @@ impl Default for AppSettings {
             enable_email: true,
             enable_facebook: false,
             enable_tiktok: false,
+            tts_voice: "Linh".to_string(),
+            tts_enabled: true,
         }
     }
 }

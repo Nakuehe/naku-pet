@@ -126,6 +126,52 @@
             cursor: pointer;
             z-index: 101;
         }
+        #mic-btn {
+            position: absolute;
+            /* Góc trái-dưới, đối xứng với ⚙ - nằm trong hình tròn avatar */
+            bottom: 10px;
+            left: 10px;
+            width: 22px;
+            height: 22px;
+            background: rgba(0, 0, 0, 0.55);
+            border-radius: 50%;
+            color: white;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            z-index: 101;
+        }
+        #mic-btn.on {
+            background: rgba(30, 144, 255, 0.85);
+        }
+        #pet.listening {
+            animation: listen-pulse 1.6s infinite;
+        }
+        @keyframes listen-pulse {
+            0%, 100% { box-shadow: 0 0 16px rgba(52, 199, 89, 0.4); }
+            50% { box-shadow: 0 0 34px rgba(52, 199, 89, 0.9); }
+        }
+        #transcript {
+            position: absolute;
+            top: 4px;
+            left: 50%;
+            transform: translateX(-50%);
+            max-width: 270px;
+            background: rgba(0, 0, 0, 0.85);
+            color: #eee;
+            padding: 6px 10px;
+            border-radius: 10px;
+            font-size: 11px;
+            text-align: center;
+            display: none;
+            z-index: 120;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.4);
+        }
+        #transcript.pet-talk {
+            color: #7ecbff;
+        }
         #loading {
             position: absolute;
             bottom: 10px;
@@ -164,8 +210,10 @@
 <body>
     <div id="pet-wrap">
         <img id="pet" src="assets/avatar.jpg" alt="Naku" draggable="false">
+        <div id="mic-btn">🎙</div>
         <div id="settings-btn">⚙</div>
     </div>
+    <div id="transcript"></div>
     <!-- Banner chỉ hiện khi có lỗi thật sự (VD: không mở được settings) -->
     <div id="setup-banner"></div>
     <div id="panel"></div>
@@ -239,6 +287,68 @@
         });
 
         settingsBtn.addEventListener('click', openSettings);
+
+        // ===== Voice: nút mic + bong bóng transcript =====
+        const micBtn = document.getElementById('mic-btn');
+        const transcriptEl = document.getElementById('transcript');
+        let transcriptTimer = null;
+
+        function showBubble(text, isPet) {
+            transcriptEl.textContent = text;
+            transcriptEl.classList.toggle('pet-talk', !!isPet);
+            transcriptEl.style.display = 'block';
+            clearTimeout(transcriptTimer);
+            transcriptTimer = setTimeout(() => {
+                transcriptEl.style.display = 'none';
+            }, 3500);
+        }
+
+        async function toggleListening() {
+            const want = !micBtn.classList.contains('on');
+            micBtn.textContent = '⏬';
+            try {
+                const msg = await window.__TAURI__.core.invoke('set_listening', { enabled: want });
+                showBubble('🐱 ' + msg, true);
+            } catch (e) {
+                micBtn.textContent = '🎙';
+                showBubble('❌ ' + e, false);
+            }
+        }
+        micBtn.addEventListener('click', toggleListening);
+
+        async function setupVoiceEvents() {
+            if (!window.__TAURI__ || !window.__TAURI__.event) return;
+            const { listen } = window.__TAURI__.event;
+            // Babble bubble: những gì user nói
+            await listen('user-said', ev => {
+                if (ev.payload) showBubble('🗣 ' + ev.payload, false);
+            });
+            // Pet trả lời (text đồng bộ với giọng nói)
+            await listen('pet-said', ev => {
+                if (ev.payload) showBubble('🐱 ' + ev.payload, true);
+            });
+            // Trạng thái nghe bật/tắt (Rust là nguồn chuẩn)
+            await listen('listening-mode', ev => {
+                pet.classList.toggle('listening', !!ev.payload);
+                micBtn.classList.toggle('on', !!ev.payload);
+                micBtn.textContent = ev.payload ? '🔴' : '🎙';
+                if (!ev.payload) transcriptEl.style.display = 'none';
+            });
+            // Tiến trình tải model lần đầu
+            await listen('stt-download', ev => {
+                const [done, total] = ev.payload || [0, 0];
+                if (total > 0 && done < total) {
+                    showBubble('⏬ Đang tải model giọng nói... ' + Math.round(done / total * 100) + '%', true);
+                }
+            });
+            // Lệnh voice điều khiển UI
+            await listen('pet-command', ev => {
+                if (ev.payload === 'show_panel') {
+                    loadEmails().then(() => { panel.style.display = 'block'; });
+                }
+            });
+        }
+        setupVoiceEvents();
 
         async function loadEmails() {
             loading.style.display = 'block';
@@ -320,6 +430,7 @@
         async function approveEmail(id) {
             try {
                 await window.__TAURI__.core.invoke('approve_email', { emailId: id });
+                window.__TAURI__.core.invoke('speak_line', { text: 'Đã gửi thư trả lời rồi nha' });
                 await loadEmails();
             } catch (error) {
                 alert('Failed to send: ' + error);

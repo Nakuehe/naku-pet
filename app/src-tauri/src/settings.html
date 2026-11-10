@@ -198,6 +198,18 @@
         </div>
     </div>
 
+    <div class="section">
+        <div class="section-title">Voice</div>
+        <div class="form-group">
+            <label><input type="checkbox" id="tts-enabled" checked style="width: auto; margin-right: 8px;"> Cho pet nói (TTS)</label>
+        </div>
+        <div class="form-group">
+            <label for="tts-voice">Tên voice (macOS)</label>
+            <input type="text" id="tts-voice" placeholder="Linh">
+            <p class="hint">Xem danh sách: chạy `say -v '?'` trong Terminal</p>
+        </div>
+    </div>
+
     <div style="margin-top: 20px;">
         <button class="btn btn-primary" onclick="saveSettings()">Save Settings</button>
         <button class="btn btn-secondary" onclick="testConnection()">Test Connection</button>
@@ -219,6 +231,8 @@
                 document.getElementById('enable-email').checked = settings.enable_email !== false;
                 document.getElementById('enable-facebook').checked = settings.enable_facebook || false;
                 document.getElementById('enable-tiktok').checked = settings.enable_tiktok || false;
+                document.getElementById('tts-enabled').checked = settings.tts_enabled !== false;
+                document.getElementById('tts-voice').value = settings.tts_voice || 'Linh';
             } catch (err) {
                 console.error('Failed to load settings:', err);
             }
@@ -234,7 +248,9 @@
                 gmail_refresh_token: document.getElementById('gmail-refresh-token').value,
                 enable_email: document.getElementById('enable-email').checked,
                 enable_facebook: document.getElementById('enable-facebook').checked,
-                enable_tiktok: document.getElementById('enable-tiktok').checked
+                enable_tiktok: document.getElementById('enable-tiktok').checked,
+                tts_enabled: document.getElementById('tts-enabled').checked,
+                tts_voice: document.getElementById('tts-voice').value || 'Linh'
             };
 
             try {

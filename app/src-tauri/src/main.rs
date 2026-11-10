@@ -1,18 +1,43 @@
-use naku_core::{filter_emails, AppSettings, EmailSummary, fetch_emails, send_email};
+mod stt;
+
+use naku_core::{filter_emails, AppSettings, EmailSummary, fetch_emails, list_voices, send_email, speak};
 use serde_json;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 type SettingsState = Mutex<AppSettings>;
 type EmailsState = Mutex<Vec<EmailSummary>>;
+type VoiceState = Mutex<stt::VoiceEngine>;
+type EmailCountState = Mutex<usize>;
 
 #[tauri::command]
-async fn get_emails(settings: State<'_, SettingsState>, emails_state: State<'_, EmailsState>) -> Result<String, String> {
+async fn get_emails(
+    settings: State<'_, SettingsState>,
+    emails_state: State<'_, EmailsState>,
+    count_state: State<'_, EmailCountState>,
+) -> Result<String, String> {
     // Clone settings so we don't hold the lock across an await point.
     let settings = settings.lock().unwrap().clone();
 
     // Respect the notification-source toggles (facebook/tiktok arrive by email).
     let emails = filter_emails(fetch_emails(&settings).await?, &settings);
+
+    // Nói khi có email MỚI (số lượng tăng so với lần poll trước)
+    if settings.tts_enabled && !emails.is_empty() {
+        let prev = *count_state.lock().unwrap();
+        if emails.len() > prev {
+            let from_fb = emails.iter().any(|e| e.sender.to_lowercase().contains("facebook"));
+            let from_tt = emails.iter().any(|e| e.sender.to_lowercase().contains("tiktok"));
+            let line = match (from_fb, from_tt) {
+                (true, false) => format!("Có {} email mới, có thông báo từ Facebook!", emails.len()),
+                (false, true) => format!("Có {} email mới, có thông báo từ TikTok!", emails.len()),
+                (true, true) => format!("Có {} email mới từ Facebook và TikTok!", emails.len()),
+                _ => format!("Có {} email mới nha!", emails.len()),
+            };
+            let _ = speak(&line, &settings.tts_voice);
+            *count_state.lock().unwrap() = emails.len();
+        }
+    }
 
     // Remember what we showed the user so approve_email can find the drafts.
     let mut latest = emails_state.lock().unwrap();
@@ -99,6 +124,53 @@ fn get_config_status() -> Result<String, String> {
     Ok(format!("{{\"has_api\": {}, \"has_gmail\": {}}}", has_api, has_gmail))
 }
 
+// ===== Voice commands =====
+
+#[tauri::command]
+async fn set_listening(
+    enabled: bool,
+    voice: State<'_, VoiceState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    if enabled {
+        // Model chưa có -> tải lần đầu (~31 MB) rồi mới bật nghe
+        if !stt::model_ready() {
+            voice.lock().unwrap().stop();
+            stt::download_model(&app).await.map_err(|e| format!("Tải model thất bại: {}", e))?;
+        }
+        voice.lock().unwrap().start();
+        Ok("Đang nghe - nói \"Naku\" để gọi pet".to_string())
+    } else {
+        voice.lock().unwrap().stop();
+        Ok("Đã tắt chế độ nghe".to_string())
+    }
+}
+
+#[tauri::command]
+fn listening_status(voice: State<'_, VoiceState>) -> Result<bool, String> {
+    Ok(voice.lock().unwrap().is_listening())
+}
+
+#[tauri::command]
+async fn ensure_model(app: AppHandle) -> Result<String, String> {
+    stt::download_model(&app).await?;
+    Ok("Model Whisper sẵn sàng".to_string())
+}
+
+#[tauri::command]
+fn speak_line(settings: State<'_, SettingsState>, text: String) -> Result<(), String> {
+    let s = settings.lock().unwrap();
+    if s.tts_enabled {
+        speak(&text, &s.tts_voice)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_voices() -> Result<Vec<(String, String)>, String> {
+    list_voices()
+}
+
 /// Show (or focus) the settings window. It is defined in tauri.conf.json as a
 /// hidden window created at startup, so this cannot fail from window creation.
 /// Falls back to creating it at runtime (e.g. if the user closed it).
@@ -140,6 +212,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .manage(Mutex::new(settings))
         .manage(Mutex::new(Vec::<EmailSummary>::new()))
+        .manage(Mutex::new(0usize)) // EMAIL_COUNT
         .invoke_handler(tauri::generate_handler![
             get_emails,
             approve_email,
@@ -148,8 +221,19 @@ fn main() {
             save_settings,
             test_connection,
             get_config_status,
-            open_settings
+            open_settings,
+            set_listening,
+            listening_status,
+            ensure_model,
+            speak_line,
+            get_voices
         ])
+        .setup(|app| {
+            // Khởi động audio worker (thread riêng sở hữu cpal stream)
+            let engine = stt::spawn_worker(app.handle().clone());
+            app.manage(Mutex::new(engine));
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running naku-pet");
 }
