@@ -99,20 +99,37 @@ fn get_config_status() -> Result<String, String> {
     Ok(format!("{{\"has_api\": {}, \"has_gmail\": {}}}", has_api, has_gmail))
 }
 
-/// Open (or focus) the settings window from Rust, so we don't depend on
-/// webview ACL permissions being granted to JS window APIs.
+/// Show (or focus) the settings window. It is defined in tauri.conf.json as a
+/// hidden window created at startup, so this cannot fail from window creation.
+/// Falls back to creating it at runtime (e.g. if the user closed it).
 #[tauri::command]
 fn open_settings(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
-        win.set_focus().map_err(|e| e.to_string())?;
-    } else {
-        WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
-            .title("Naku Settings")
-            .inner_size(540.0, 720.0)
-            .resizable(true)
-            .build()
-            .map_err(|e| e.to_string())?;
+        eprintln!("[naku] open_settings: showing existing settings window");
+        win.show().map_err(|e| {
+            let msg = format!("Failed to show settings window: {}", e);
+            eprintln!("[naku] {}", msg);
+            msg
+        })?;
+        win.set_focus().map_err(|e| {
+            let msg = format!("Failed to focus settings window: {}", e);
+            eprintln!("[naku] {}", msg);
+            msg
+        })?;
+        return Ok(());
     }
+    eprintln!("[naku] open_settings: window not found, creating at runtime");
+    let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
+        .title("Naku Settings")
+        .inner_size(540.0, 720.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| {
+            let msg = format!("Failed to create settings window: {}", e);
+            eprintln!("[naku] {}", msg);
+            msg
+        })?;
+    win.set_focus().map_err(|e| e.to_string())?;
     Ok(())
 }
 

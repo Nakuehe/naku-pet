@@ -20,6 +20,15 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "url": "index.html"
+      },
+      {
+        "label": "settings",
+        "title": "Naku Settings",
+        "width": 540,
+        "height": 720,
+        "resizable": true,
+        "visible": false,
+        "url": "settings.html"
       }
     ]
   },

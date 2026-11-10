@@ -11,32 +11,37 @@
             width: 300px;
             height: 300px;
             overflow: hidden;
-            background: rgba(20, 20, 30, 0.85);
+            background: transparent;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             user-select: none;
-            border-radius: 20px;
         }
-        #pet {
-            width: 100px;
-            height: 100px;
-            background: #1e90ff;
-            border-radius: 50%;
+        /* Vùng chứa mèo - chỉ avatar hiển thị trên màn hình */
+        #pet-wrap {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
+            width: 130px;
+            height: 130px;
+        }
+        #pet {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            object-fit: cover;
+            position: absolute;
+            top: 0;
+            left: 0;
             box-shadow: 0 0 20px rgba(30, 144, 255, 0.5);
-            cursor: pointer;
-            transition: all 0.3s ease;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: white;
-            font-size: 24px;
-            font-weight: bold;
+            cursor: grab;
+            transition: box-shadow 0.3s ease;
+            user-select: none;
+            -webkit-user-drag: none;
+        }
+        #pet.dragging {
+            cursor: grabbing;
         }
         #pet:hover {
-            transform: translate(-50%, -50%) scale(1.1);
             box-shadow: 0 0 30px rgba(30, 144, 255, 0.8);
         }
         #pet.notified {
@@ -106,25 +111,30 @@
         }
         #settings-btn {
             position: absolute;
-            top: 10px;
+            /* Góc phải-dưới, vẫn nằm bên trong hình tròn avatar */
+            bottom: 10px;
             right: 10px;
-            width: 20px;
-            height: 20px;
-            background: rgba(255, 255, 255, 0.2);
+            width: 22px;
+            height: 22px;
+            background: rgba(0, 0, 0, 0.55);
             border-radius: 50%;
             color: white;
-            font-size: 12px;
+            font-size: 13px;
             display: flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
+            z-index: 101;
         }
         #loading {
             position: absolute;
             bottom: 10px;
             left: 50%;
             transform: translateX(-50%);
-            color: #888;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 3px 10px;
+            border-radius: 10px;
+            color: #ccc;
             font-size: 12px;
             display: none;
         }
@@ -141,6 +151,8 @@
             font-size: 11px;
             text-align: center;
             display: none;
+            /* Stays below the settings button */
+            z-index: 1;
         }
         #setup-banner a {
             color: #1e90ff;
@@ -150,9 +162,12 @@
     </style>
 </head>
 <body>
-    <div id="pet">N</div>
-    <div id="settings-btn">⚙</div>
-    <div id="setup-banner">⚠️ Chưa cấu hình API. <a href="#" onclick="openSettings()">Bấm vào đây để cài đặt</a></div>
+    <div id="pet-wrap">
+        <img id="pet" src="assets/avatar.jpg" alt="Naku" draggable="false">
+        <div id="settings-btn">⚙</div>
+    </div>
+    <!-- Banner chỉ hiện khi có lỗi thật sự (VD: không mở được settings) -->
+    <div id="setup-banner"></div>
     <div id="panel"></div>
     <div id="loading">Loading...</div>
 
@@ -165,28 +180,56 @@
 
         // Open settings window (handled by Rust command - no webview ACL needed)
         async function openSettings() {
+            if (!window.__TAURI__) {
+                showBannerError('Tauri API not available in this window');
+                return;
+            }
             try {
                 await window.__TAURI__.core.invoke('open_settings');
             } catch (err) {
+                // Make failures visible instead of swallowing them silently
+                showBannerError('Failed to open settings: ' + err);
                 console.error('Failed to open settings:', err);
             }
         }
 
-        // Check config status on load
-        async function checkConfig() {
-            try {
-                const result = await window.__TAURI__.core.invoke('get_config_status');
-                const status = JSON.parse(result);
-                if (!status.has_api || !status.has_gmail) {
-                    setupBanner.style.display = 'block';
-                }
-            } catch {
-                // Ignore errors
-            }
+        function showBannerError(message) {
+            setupBanner.textContent = '⚠️ ' + message;
+            setupBanner.style.display = 'block';
         }
+
+        // Banner "Chưa cấu hình API" đã được ẩn theo yêu cầu.
+        // showBannerError bên trên vẫn giữ lại để báo lỗi thật sự khi cần debug.
+
+        // Toggle panel on click; drag moves the window anywhere on screen
+        let dragState = { down: false, moved: false, lastX: 0, lastY: 0 };
+
+        pet.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            dragState = { down: true, moved: false, lastX: e.screenX, lastY: e.screenY };
+        });
+
+        pet.addEventListener('mousemove', (e) => {
+            if (!dragState.down || dragState.moved) return;
+            const dx = e.screenX - dragState.lastX;
+            const dy = e.screenY - dragState.lastY;
+            if (Math.abs(dx) + Math.abs(dy) > 5 && window.__TAURI__) {
+                dragState.moved = true;
+                pet.classList.add('dragging');
+                // Hand the gesture to the OS native window-drag loop
+                window.__TAURI__.window.getCurrentWindow().startDragging();
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            dragState.down = false;
+            pet.classList.remove('dragging');
+        });
 
         // Toggle panel
         pet.addEventListener('click', async () => {
+            // A window drag should not toggle the email panel
+            if (dragState.moved) return;
             if (panel.style.display === 'none') {
                 await loadEmails();
                 panel.style.display = 'block';
@@ -307,8 +350,7 @@
             }
         }, 60000); // Every minute
 
-        // Check config on load
-        checkConfig();
+        // (checkConfig đã bỏ - banner bị ẩn)
     </script>
 </body>
 </html>

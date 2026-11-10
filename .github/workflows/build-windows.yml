@@ -3,6 +3,9 @@ name: Build & Release Naku Pet (Windows)
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
   workflow_dispatch:
 
 permissions:
@@ -11,29 +14,30 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-    
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-      
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      
+
+      - name: Install NASM (required to build ring/rustls for reqwest)
+        run: choco install nasm -y
+
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2"
-      
-      - name: Install dependencies
-        run: |
-          choco install llvm
-          choco install ninja
-          choco install wget
-      
-      - name: Build Windows app
+
+      - name: Build Windows app (NSIS installer)
         working-directory: app/src-tauri
-        run: cargo tauri build --target x86_64-pc-windows-msvc
-      
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\NASM;$env:PATH"
+          cargo tauri build --bundles nsis
+        # No --target flag here: windows-latest already builds x86_64-pc-windows-msvc
+        # natively. Adding --target would move artifacts under
+        # target/x86_64-pc-windows-msvc/ and break the Release glob.
+
       - name: Create GitHub Release
         id: create_release
         uses: softprops/action-gh-release@v1
@@ -42,28 +46,23 @@ jobs:
           name: Naku Pet v0.1.0
           body: |
             ## Naku Pet - Windows Installer
-            
+
             ### Features
-            - 🐾 Floating pet UI on desktop
-            - 📧 Gmail email monitoring & summarization
-            - 🤖 AI-powered draft replies (OpenRouter)
-            - ⚙️ Settings window for API configuration
-            
+            - 🐾 Avatar pet trên desktop (trong suớt, chỉ hiện avatar)
+            - 🖱️ Kéo mèo đến bất cứ đâu trên màn hình
+            - 📧 Email monitoring & AI summarization (Gmail + OpenRouter)
+            - 🤖 Draft reply một-phím-approve
+            - ⚙️ Settings window cho API configuration
+
             ### Installation
-            1. Download `NakuPet_0.1.0_x64-setup.exe`
-            2. Run the installer
-            3. Launch Naku Pet from Start Menu
-            
+            1. Download `Naku Pet_0.1.0_x64-setup.exe`
+            2. Chạy installer
+            3. Mở Naku Pet từ Start Menu
+
             ### Setup Required
             - Gmail API credentials (OAuth2)
             - OpenRouter API key
-            
-            ### How to configure
-            1. Open Naku Pet
-            2. Click ⚙ button
-            3. Enter your API keys
-            4. Click "Test Connection"
           files: |
-            app/src-tauri/target/release/bundle/nsis/Naku Pet_*_x64-setup.exe
+            app/src-tauri/target/release/bundle/nsis/*-setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

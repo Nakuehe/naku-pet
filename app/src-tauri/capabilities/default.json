@@ -4,6 +4,7 @@
   "description": "Default capabilities for Naku Pet windows",
   "windows": ["pet", "settings"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-start-dragging"
   ]
 }

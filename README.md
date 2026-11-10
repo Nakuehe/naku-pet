@@ -80,7 +80,7 @@ cargo tauri dev
 
 #### Option B: Production (from build)
 ```bash
-open /Users/thanh./hermes/naku-pet/builds/macOS/Naku\ Pet.app
+open builds/macOS/Naku\ Pet.app   # from the repo root
 ```
 
 #### Configure API Keys
@@ -133,7 +133,7 @@ cargo tauri build --target x86_64-pc-windows-msvc
 ## Config File
 
 Settings are stored in:
-- macOS: `~/.config/naku-pet/config.json`
+- macOS: `~/Library/Application Support/naku-pet/config.json`
 - Windows: `%APPDATA%\naku-pet\config.json`
 
 ## Troubleshooting
