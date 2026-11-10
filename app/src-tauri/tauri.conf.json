@@ -25,9 +25,18 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["dmg", "nsis"],
     "icon": [
       "icons/icon.icns"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.png",
+        "headerImage": null,
+        "sidebarImage": null,
+        "license": null,
+        "languages": ["English"]
+      }
+    }
   }
 }
