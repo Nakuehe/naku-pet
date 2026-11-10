@@ -1,94 +1,57 @@
-# 🪟 Naku Pet - Windows Client
+# 🪟 Naku Pet - Windows Installer
 
-## 📦 Cài đặt (2 cách)
+## 🚀 Cách 1: GitHub Actions (Tự động - Khuyên dùng)
 
-### Cách 1: Tự build trên máy Windows (khuyên dùng)
-
-1. **Chạy PowerShell as Administrator**:
-   ```powershell
-   cd C:\Users\YOUR_NAME\hermes\naku-pet
-   .\scripts\setup-windows.ps1
-   ```
-
-2. **Script sẽ tự động**:
-   - ✅ Cài Visual Studio Build Tools
-   - ✅ Cài Git
-   - ✅ Cài Node.js
-   - ✅ Cài Rust
-   - ✅ Clone repo
-   - ✅ Build app Windows
-
-3. **Installer nằm ở**:
-   ```
-   app\src-tauri\target\release\bundle\nsis\Naku Pet_0.1.0_x64-setup.exe
-   ```
-
-### Cách 2: CI/CD tự động (GitHub Actions)
-
-1. Fork repo này
-2. Go to **Actions** tab
-3. Click **Build Naku Pet (Windows)**
-4. Đợi 10-15 phút build xong
-5. Download artifact từ job
-
-## 🔧 Yêu cầu hệ thống Windows
-
-- Windows 10/11 (64-bit)
-- 4GB RAM tối thiểu
-- 10GB dung lượng đĩa
-- Internet (để download dependencies)
-
-## 📁 Cấu trúc project
-
-```
-naku-pet/
-├── scripts/
-│   └── setup-windows.ps1   ← Script cài đặt Windows
-├── .github/
-│   └── workflows/
-│       └── build-windows.yml ← CI/CD config
-├── app/
-│   └── src-tauri/          ← Source code Tauri
-├── core/                   ← Business logic (Gmail, AI)
-└── README.md
+### Bước 1: Push code lên GitHub
+```bash
+cd ~/hermes/naku-pet
+git add .
+git commit -m "Update installer config"
+git push
 ```
 
-## 🚀 Chạy app sau khi build
+### Bước 2: Chạy workflow
+1. Go to: https://github.com/Nakuehe/naku-pet/actions
+2. Click **"Build & Release Naku Pet (Windows)"**
+3. Click **"Run workflow"** → Run
 
-```powershell
-# Run directly
-app\src-tauri\target\release\naku-pet.exe
+### Bước 3: Download installer
+- Đợi 10-15 phút build xong
+- Vào **Releases**: https://github.com/Nakuehe/naku-pet/releases
+- Download `NakuPet_0.1.0_x64-setup.exe`
 
-# Or install via NSIS installer
-# Download from: target\release\bundle\nsis\Naku Pet_0.1.0_x64-setup.exe
-```
+### Bước 4: Install trên Windows
+1. Double-click file `.exe`
+2. Installer tự động cài vào `C:\Program Files\Naku Pet\`
+3. Tạo shortcut trên Desktop & Start Menu
+4. Mở app → Click ⚙ → Nhập API keys
 
-## ❓ Troubleshooting
+## 📋 Setup API Keys (bắt buộc)
 
-### Lỗi: "Unable to read current working directory"
-- Chạy PowerShell as Administrator
-- Hoặc chạy: `Set-Location C:\` trước khi build
-
-### Lỗi: "MSVC compiler not found"
-- Cài Visual Studio Build Tools
-- Chọn workload "Desktop development with C++"
-
-### Lỗi: "tauri-cli not found"
-- Chạy: `cargo install tauri-cli --version "^2"`
-
-### Lỗi: "WebView2 not installed"
-- Download WebView2: https://developer.microsoft.com/en-us/microsoft-edge/webview2/
-
-## 📋 Setup Gmail API (bắt buộc)
-
+### Gmail API
 1. Google Cloud Console → tạo project
 2. Enable Gmail API
 3. OAuth 2.0 Client ID (Desktop type)
 4. Lấy refresh token
-5. Nhập vào Settings của Naku Pet
 
-## 📋 Setup OpenRouter API
-
+### OpenRouter API
 1. openrouter.ai → tạo account
 2. Tạo API key (sk-or-v1-...)
-3. Nhập vào Settings
+
+## 📁 Cấu trúc sau khi cài
+
+```
+C:\Program Files\Naku Pet\
+├── naku-pet.exe          ← App executable
+├── resources/            ← App resources
+├── uninstall.exe         ← Uninstaller
+```
+
+## ❓ Troubleshooting
+
+| Lỗi | Cách fix |
+|-----|----------|
+| "WebView2 not found" | Download: https://developer.microsoft.com/en-us/microsoft-edge/webview2/ |
+| "MSVC not found" | Cài Visual Studio Build Tools |
+| "Gmail API error" | Kiểm tra OAuth credentials |
+| "OpenRouter error" | Kiểm tra API key |
