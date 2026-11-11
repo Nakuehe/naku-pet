@@ -41,14 +41,21 @@ jobs:
         # natively. Adding --target would move artifacts under
         # target/x86_64-pc-windows-msvc/ and break the Release glob.
 
+      - name: Read app version (từ tauri.conf.json)
+        id: ver
+        shell: pwsh
+        run: |
+          $conf = Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          "version=$($conf.version)" >> $env:GITHUB_OUTPUT
+
       - name: Create GitHub Release
         id: create_release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v0.1.0
-          name: Naku Pet v0.1.0
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Naku Pet v${{ steps.ver.outputs.version }}
           body: |
-            ## Naku Pet - Windows Installer
+            ## Naku Pet - Windows Installer (v${{ steps.ver.outputs.version }})
 
             ### Features
             - 🐾 Avatar pet trên desktop (trong suớt, chỉ hiện avatar)
