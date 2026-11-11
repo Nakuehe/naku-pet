@@ -1,11 +1,23 @@
-//! Pet voice: nói (TTS) trên macOS dùng `say`.
-//! Windows/fallback: im lặng an toàn (log qua return Err).
+//! Pet voice: nói (TTS) đa nền tảng.
+//! - macOS: `say` (fire-and-forget, giọng Linh vi_VN mặc định).
+//! - Windows: PowerShell System.Speech (SAPI) — voice cài sẵn trong Win10/11;
+//!   nếu voice chỉ định chưa cài thì fallback giọng mặc định (vẫn đọc được).
+//! - Fallback khác: im lặng an toàn (return Err để caller log).
+
+/// Loại bỏ ký tự xuống dòng + giới hạn độ dài để an toàn khi nhúng vào lệnh shell.
+fn sanitize(text: &str) -> String {
+    text.trim()
+        .chars()
+        .take(240)
+        .filter(|c| !c.is_control())
+        .collect()
+}
 
 pub fn speak(text: &str, voice: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Ok(());
     }
-    let text = text.trim().chars().take(240).collect::<String>();
+    let text = sanitize(text);
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("say")
@@ -13,13 +25,43 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to speak: {}", e))?;
         // fire-and-forget: `say` tự phát trong background process
+        return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // PowerShell: SelectVoice nếu voice đã cài, Speak. Chưa cài -> catch -> giọng mặc định.
+        let voice_line = if voice.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "try {{ $s.SelectVoice('{}') }} catch {{ }}",
+                voice.trim().replace('\'', "''")
+            )
+        };
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; \
+             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             {} $s.Speak('{}')",
+            voice_line,
+            text.replace('\'', "''")
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .spawn()
+            .map_err(|e| format!("Failed to speak (powershell): {}", e))?;
+        // fire-and-forget: process PowerShell tự phát rồi thoát
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = voice;
+        let _ = text;
         return Err("TTS chưa hỗ trợ nền tảng này".to_string());
     }
-    Ok(())
+    #[allow(unreachable_code)]
+    {
+        Ok(())
+    }
 }
 
 /// Liệt kê voice đã cài trên máy: (name, locale)
@@ -33,15 +75,36 @@ pub fn list_voices() -> Result<Vec<(String, String)>, String> {
         let text = String::from_utf8_lossy(&out.stdout);
         let mut voices = Vec::new();
         for line in text.lines() {
+            // Dạng: "Linh              vi_VN    # Hello, my name is Linh."
             let mut parts = line.split_whitespace();
             if let (Some(name), Some(locale)) = (parts.next(), parts.next()) {
                 voices.push((name.to_string(), locale.to_string()));
             }
         }
-        Ok(voices)
+        return Ok(voices);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        Ok(vec![])
+        let script = "Add-Type -AssemblyName System.Speech; \
+             (New-Object System.Speech.Synthesis.SpeechSynthesizer) \
+             .GetInstalledVoices() | ForEach-Object { \
+                 '{0} :: {1}' -f $_.VoiceInfo.Name, $_.VoiceInfo.Culture.Name }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .map_err(|e| format!("Failed to list voices: {}", e))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut voices = Vec::new();
+        for line in text.lines() {
+            // Dạng: "Microsoft An :: vi-VN" (dấu :: phân tách để thoát tên voice chứa khoảng trắng)
+            if let Some((name, locale)) = line.split_once(" :: ") {
+                voices.push((name.trim().to_string(), locale.trim().to_string()));
+            }
+        }
+        return Ok(voices);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        return Ok(vec![]);
     }
 }
