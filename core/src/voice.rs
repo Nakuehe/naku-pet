@@ -13,14 +13,21 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
-/// Timestamp (unix ms) lần TTS gần nhất — để STT bỏ qua echo tiếng của chính mình.
+/// Timestamp (unix ms) lần TTS gần nhất + mốc kết thúc guard chống echo.
 pub static LAST_TTS_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static TTS_GUARD_UNTIL_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Mốc unix ms mà STT có thể bắt đầu nghe lại an toàn (không còn echo).
+/// Ước lượng thời gian phát ~100ms/ký tự + 1.2s đuôi (reverb), tối đa 8s.
+pub fn tts_guard_until() -> i64 {
+    TTS_GUARD_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn speak(text: &str, voice: &str) -> Result<(), String> {
@@ -35,6 +42,8 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to speak: {}", e))?;
         LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        let est = (text.chars().count() as i64 * 100 + 1200).min(8000);
+        TTS_GUARD_UNTIL_MS.store(now_ms() + est, std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: `say` tự phát trong background process
         return Ok(());
     }
@@ -61,6 +70,8 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to speak (powershell): {}", e))?;
         LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        let est = (text.chars().count() as i64 * 100 + 1200).min(8000);
+        TTS_GUARD_UNTIL_MS.store(now_ms() + est, std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: process PowerShell tự phát rồi thoát
         return Ok(());
     }

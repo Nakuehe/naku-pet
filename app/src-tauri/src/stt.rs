@@ -461,7 +461,7 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                                             if let Some(win) = app.get_webview_window("pet") {
                                                 let _ = win.emit("listening-mode", true);
                                             }
-                                            pet_reply(&app, "Dạ, em bật chế độ nghe rồi nha!");
+                                            pet_reply(&app, "Dạ, em nghe đây!");
                                         }
                                     }
                                     Err(e) => {
@@ -509,10 +509,10 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                         continue;
                     }
 
-                    // Echo-guard: bỏ qua cửa sổ ghi ngay sau khi pet tự nói
-                    // (loa phát -> mic thu lại -> whisper transcript rác "(dạc)"...)
-                    let last_tts = naku_core::voice::LAST_TTS_MS.load(Ordering::Relaxed);
-                    if last_tts > 0 && now_ms() - last_tts < 4500 {
+                    // Echo-guard động: im mic đến hết ~thời lượng phát TTS + đuôi
+                    let guard = naku_core::voice::tts_guard_until();
+                    if now_ms() < guard {
+                        eprintln!("[naku] echo-guard: im mic thêm {}ms", guard - now_ms());
                         continue;
                     }
 
