@@ -13,6 +13,16 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
+/// Timestamp (unix ms) lần TTS gần nhất — để STT bỏ qua echo tiếng của chính mình.
+pub static LAST_TTS_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub fn speak(text: &str, voice: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Ok(());
@@ -24,6 +34,7 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .args(["-v", voice, &text])
             .spawn()
             .map_err(|e| format!("Failed to speak: {}", e))?;
+        LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: `say` tự phát trong background process
         return Ok(());
     }
@@ -49,6 +60,7 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .spawn()
             .map_err(|e| format!("Failed to speak (powershell): {}", e))?;
+        LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: process PowerShell tự phát rồi thoát
         return Ok(());
     }

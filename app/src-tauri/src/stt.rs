@@ -17,6 +17,13 @@ const WAKE_WORDS: [&str; 8] = [
     "naku", "na ku", "na cu", "naco", "nako", "na co", "nak", "meo naku",
 ];
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub fn model_path() -> PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -499,6 +506,13 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                     };
                     if window.len() < SAMPLE_RATE as usize * 2 {
                         eprintln!("[naku] buffer nhỏ ({}) - chưa đủ 2s", window.len());
+                        continue;
+                    }
+
+                    // Echo-guard: bỏ qua cửa sổ ghi ngay sau khi pet tự nói
+                    // (loa phát -> mic thu lại -> whisper transcript rác "(dạc)"...)
+                    let last_tts = naku_core::voice::LAST_TTS_MS.load(Ordering::Relaxed);
+                    if last_tts > 0 && now_ms() - last_tts < 4500 {
                         continue;
                     }
 
