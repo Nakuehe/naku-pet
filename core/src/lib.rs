@@ -244,6 +244,7 @@ pub async fn fetch_raw_emails(settings: &AppSettings) -> Result<Vec<EmailSummary
         .map_err(|e| format!("Failed to parse Gmail list response: {}", e))?;
 
     // Step 2: fetch each message. `format=metadata` returns all headers + snippet.
+    // Một message lỗi (quyền, Gmail glitch...) chỉ bị skip — không giết cả đợt.
     let mut emails = Vec::new();
     for listed in list.messages {
         // Serial requests keep things simple and avoid hammering the API.
@@ -251,20 +252,33 @@ pub async fn fetch_raw_emails(settings: &AppSettings) -> Result<Vec<EmailSummary
             "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata",
             listed.id
         );
-        let msg_response = client.get(&detail_url)
-            .bearer_auth(&access_token)
-            .send()
-            .await
-            .map_err(|e| format!("Gmail API request failed: {}", e))?;
+        let fetch_result: Result<GmailMessage, String> = async {
+            let msg_response = client
+                .get(&detail_url)
+                .bearer_auth(&access_token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail API request failed: {}", e))?;
 
-        if !msg_response.status().is_success() {
-            let error_text = msg_response.text().await.unwrap_or_default();
-            return Err(format!("Gmail API error: {}", error_text));
+            if !msg_response.status().is_success() {
+                let error_text = msg_response.text().await.unwrap_or_default();
+                return Err(format!("Gmail API error: {}", error_text));
+            }
+
+            msg_response
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse Gmail message {}: {}", listed.id, e))
         }
+        .await;
 
-        let msg: GmailMessage = msg_response.json()
-            .await
-            .map_err(|e| format!("Failed to parse Gmail message {}: {}", listed.id, e))?;
+        let msg = match fetch_result {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("[naku] skip message {}: {}", listed.id, e);
+                continue;
+            }
+        };
 
         emails.push(EmailSummary {
             id: msg.id.clone(),
@@ -331,6 +345,17 @@ pub fn merge_summaries(
         .collect()
 }
 
+/// AI failed for this email: keep it in the list with the snippet as summary
+/// and no draft, instead of failing the whole batch.
+fn fallback_summary(email: &EmailSummary) -> EmailSummary {
+    let mut e = email.clone();
+    if e.summary.is_empty() {
+        e.summary = e.snippet.clone();
+    }
+    e.draft_reply = String::new();
+    e
+}
+
 pub async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
     let client = reqwest::Client::new();
     let mut summarized = Vec::new();
@@ -359,26 +384,43 @@ pub async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -
             ],
         };
 
-        let response = client.post("https://openrouter.ai/api/v1/chat/completions")
-            .bearer_auth(&settings.openrouter_key)
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await
-            .map_err(|e| format!("OpenRouter request failed: {}", e))?;
+        // Một email lỗi AI chỉ fallback về snippet — không giết cả batch.
+        let ai_result: Result<String, String> = async {
+            let response = client
+                .post("https://openrouter.ai/api/v1/chat/completions")
+                .bearer_auth(&settings.openrouter_key)
+                .header("Content-Type", "application/json")
+                .json(&request)
+                .send()
+                .await
+                .map_err(|e| format!("OpenRouter request failed: {}", e))?;
 
-        if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(format!("OpenRouter error: {}", error_text));
+            if !response.status().is_success() {
+                let error_text = response.text().await.unwrap_or_default();
+                return Err(format!("OpenRouter error: {}", error_text));
+            }
+
+            let ai_response: OpenRouterResponse = response
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse AI response: {}", e))?;
+
+            Ok(ai_response
+                .choices
+                .first()
+                .map(|c| c.message.content.clone())
+                .unwrap_or_default())
         }
+        .await;
 
-        let ai_response: OpenRouterResponse = response.json()
-            .await
-            .map_err(|e| format!("Failed to parse AI response: {}", e))?;
-
-        let content = ai_response.choices.first()
-            .map(|c| c.message.content.clone())
-            .unwrap_or_default();
+        let content = match ai_result {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[naku] AI failed for {}: {}", email.id, e);
+                summarized.push(fallback_summary(email));
+                continue;
+            }
+        };
 
         summarized.push(EmailSummary {
             id: email.id.clone(),
@@ -624,5 +666,24 @@ mod tests {
         assert_eq!(got[0].summary, "raw1");   // không cache, không fresh -> giữ nguyên (đã fallback snippet)
         assert_eq!(got[1].summary, "cached2");
         assert_eq!(got[2].summary, "ai3");
+    }
+
+    #[test]
+    fn test_fallback_summary() {
+        let email = EmailSummary {
+            id: "1".into(), subject: "s".into(), sender: "x".into(),
+            snippet: "snip".into(), summary: "".into(), draft_reply: "old draft".into(),
+        };
+        let got = fallback_summary(&email);
+        assert_eq!(got.summary, "snip");     // summary rỗng -> lấy snippet
+        assert_eq!(got.draft_reply, "");     // draft cũ bị xóa (AI fail, không gửi gì sai)
+        assert_eq!(got.id, "1");
+
+        let email2 = EmailSummary {
+            id: "2".into(), subject: "s".into(), sender: "x".into(),
+            snippet: "snip".into(), summary: "already".into(), draft_reply: "".into(),
+        };
+        let got2 = fallback_summary(&email2);
+        assert_eq!(got2.summary, "already"); // summary có sẵn thì giữ
     }
 }
