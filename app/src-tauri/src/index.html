@@ -225,6 +225,9 @@
         const settingsBtn = document.getElementById('settings-btn');
         const loading = document.getElementById('loading');
         const setupBanner = document.getElementById('setup-banner');
+        // Init inline style khớp CSS: không thì click ĐẦU TIÊN đọc '' !== 'none'
+        // và rơi vào nhánh else (ẩn panel) thay vì mở nó.
+        panel.style.display = 'none';
 
         // Open settings window (handled by Rust command - no webview ACL needed)
         async function openSettings() {
