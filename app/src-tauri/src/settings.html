@@ -288,11 +288,16 @@
             }
         }
 
+        let statusTimer = null;
         function showStatus(message, type) {
             const status = document.getElementById('status');
+            // Hủy timer ẩn của lần trước + bỏ inline display:none để CSS class
+            // quyết định hiện/ẩn — không thì message sau luôn vô hình.
+            clearTimeout(statusTimer);
+            status.style.display = '';
             status.textContent = message;
             status.className = 'status ' + type;
-            setTimeout(() => {
+            statusTimer = setTimeout(() => {
                 status.style.display = 'none';
             }, 3000);
         }
