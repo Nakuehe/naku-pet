@@ -308,6 +308,14 @@ pub fn filter_emails(emails: Vec<EmailSummary>, settings: &AppSettings) -> Vec<E
         .collect()
 }
 
+/// Drop emails the user has dismissed from the list we show.
+pub fn apply_dismissed(emails: Vec<EmailSummary>, dismissed: &[String]) -> Vec<EmailSummary> {
+    emails
+        .into_iter()
+        .filter(|e| !dismissed.contains(&e.id))
+        .collect()
+}
+
 async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
     let client = reqwest::Client::new();
     let mut summarized = Vec::new();
@@ -474,11 +482,19 @@ From: {}
     }
 
     // Only mark as read once the reply actually went out.
+    mark_email_read(settings, email_id).await
+}
+
+/// Mark a Gmail message as read by removing the UNREAD label.
+pub async fn mark_email_read(settings: &AppSettings, email_id: &str) -> Result<(), String> {
+    let access_token = gmail_access_token(settings).await?;
+    let client = reqwest::Client::new();
     let mark_url = format!(
         "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}/modify",
         email_id
     );
-    let mark_response = client.post(&mark_url)
+    let mark_response = client
+        .post(&mark_url)
         .bearer_auth(&access_token)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({ "removeLabelIds": ["UNREAD"] }))
@@ -489,7 +505,10 @@ From: {}
     if !mark_response.status().is_success() {
         let status = mark_response.status();
         let error_text = mark_response.text().await.unwrap_or_default();
-        return Err(format!("Failed to mark as read ({}): {}", status, error_text));
+        return Err(format!(
+            "Failed to mark as read ({}): {}",
+            status, error_text
+        ));
     }
 
     Ok(())
@@ -560,5 +579,17 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.enable_email = false;
         assert!(filter_emails(all, &settings).is_empty());
+    }
+
+    #[test]
+    fn test_apply_dismissed() {
+        let make = |id: &str| EmailSummary {
+            id: id.into(), subject: "".into(), sender: "".into(),
+            snippet: "".into(), summary: "".into(), draft_reply: "".into(),
+        };
+        let emails = vec![make("1"), make("2"), make("3")];
+        let got = apply_dismissed(emails, &["2".to_string()]);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|e| e.id != "2"));
     }
 }

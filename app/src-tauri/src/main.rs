@@ -1,6 +1,6 @@
 mod stt;
 
-use naku_core::{filter_emails, AppSettings, EmailSummary, fetch_emails, list_voices, send_email, speak};
+use naku_core::{apply_dismissed, filter_emails, mark_email_read, AppSettings, EmailSummary, fetch_emails, list_voices, send_email, speak};
 use serde_json;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -9,18 +9,21 @@ type SettingsState = Mutex<AppSettings>;
 type EmailsState = Mutex<Vec<EmailSummary>>;
 type VoiceState = Mutex<stt::VoiceEngine>;
 type EmailCountState = Mutex<usize>;
+type DismissedState = Mutex<Vec<String>>;
 
 #[tauri::command]
 async fn get_emails(
     settings: State<'_, SettingsState>,
     emails_state: State<'_, EmailsState>,
     count_state: State<'_, EmailCountState>,
+    dismissed: State<'_, DismissedState>,
 ) -> Result<String, String> {
     // Clone settings so we don't hold the lock across an await point.
     let settings = settings.lock().unwrap().clone();
+    let dismissed = dismissed.lock().unwrap().clone();
 
     // Respect the notification-source toggles (facebook/tiktok arrive by email).
-    let emails = filter_emails(fetch_emails(&settings).await?, &settings);
+    let emails = apply_dismissed(filter_emails(fetch_emails(&settings).await?, &settings), &dismissed);
 
     // Nói khi có email MỚI (số lượng tăng so với lần poll trước)
     if settings.tts_enabled && !emails.is_empty() {
@@ -71,10 +74,19 @@ async fn approve_email(
 #[tauri::command]
 async fn deny_email(
     app_state: State<'_, EmailsState>,
+    dismissed: State<'_, DismissedState>,
+    settings: State<'_, SettingsState>,
     email_id: String,
 ) -> Result<String, String> {
     // Drop the draft from state so the pet stops offering this email.
     app_state.lock().unwrap().retain(|e| e.id != email_id);
+    // Remember the dismissal for this session even if the Gmail call below fails.
+    dismissed.lock().unwrap().push(email_id.clone());
+    // Best effort: also mark it read on Gmail so it stays gone across restarts.
+    let settings = settings.lock().unwrap().clone();
+    if let Err(e) = mark_email_read(&settings, &email_id).await {
+        eprintln!("[naku] mark-as-read after dismiss failed: {e}");
+    }
     Ok(format!("Email {} dismissed", email_id))
 }
 
@@ -214,6 +226,7 @@ fn main() {
         .manage(Mutex::new(settings))
         .manage(Mutex::new(Vec::<EmailSummary>::new()))
         .manage(Mutex::new(0usize)) // EMAIL_COUNT
+        .manage(Mutex::new(Vec::<String>::new())) // DISMISSED
         .invoke_handler(tauri::generate_handler![
             get_emails,
             approve_email,
