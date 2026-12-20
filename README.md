@@ -80,8 +80,12 @@ cargo tauri dev
 
 #### Option B: Production (from build)
 ```bash
-open builds/macOS/Naku\ Pet.app   # from the repo root
+cargo tauri build
+# .app nằm ở target/release/bundle/macos/ — .dmg ở target/release/bundle/dmg/
+open target/release/bundle/macos/Naku\ Pet.app
 ```
+
+Windows: installer được GitHub Actions build tự động khi push — tải từ Releases.
 
 #### Configure API Keys
 1. Click the ⚙ button on the pet
@@ -120,11 +124,7 @@ cargo tauri build --target x86_64-pc-windows-msvc
 │   │   └── settings.html   # Settings UI
 │   ├── tauri.conf.json     # App config
 │   └── icons/              # App icons
-├── builds/                 # Build outputs
-│   ├── macOS/
-│   │   ├── Naku Pet.app/   # App bundle
-│   │   └── Naku Pet_0.1.0_aarch64.dmg  # Installer
-│   └── Windows/            # (Build on Windows machine)
+├── builds/                 # (local only — không track git) artifact build cũ
 ├── BUILD_STATUS.md         # Build status
 ├── TASKS.md                # Task list
 └── README.md               # This file
