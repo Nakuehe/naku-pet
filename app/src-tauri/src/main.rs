@@ -1,7 +1,8 @@
 mod stt;
 
-use naku_core::{apply_dismissed, filter_emails, mark_email_read, AppSettings, EmailSummary, fetch_emails, list_voices, send_email, speak};
+use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, AppSettings, EmailSummary, list_voices, send_email, speak};
 use serde_json;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -10,6 +11,7 @@ type EmailsState = Mutex<Vec<EmailSummary>>;
 type VoiceState = Mutex<stt::VoiceEngine>;
 type EmailCountState = Mutex<usize>;
 type DismissedState = Mutex<Vec<String>>;
+type SummaryCacheState = Mutex<HashMap<String, EmailSummary>>;
 
 /// Chỉ nói khi số lượng email TĂNG so với lần poll trước và TTS đang bật.
 fn should_announce(prev: usize, current: usize, tts_enabled: bool) -> bool {
@@ -22,13 +24,38 @@ async fn get_emails(
     emails_state: State<'_, EmailsState>,
     count_state: State<'_, EmailCountState>,
     dismissed: State<'_, DismissedState>,
+    summary_cache: State<'_, SummaryCacheState>,
 ) -> Result<String, String> {
     // Clone settings so we don't hold the lock across an await point.
     let settings = settings.lock().unwrap().clone();
     let dismissed = dismissed.lock().unwrap().clone();
 
-    // Respect the notification-source toggles (facebook/tiktok arrive by email).
-    let emails = apply_dismissed(filter_emails(fetch_emails(&settings).await?, &settings), &dismissed);
+    // Fetch raw (no AI) and respect toggles + dismissals BEFORE any AI spend.
+    let raw = fetch_raw_emails(&settings).await?;
+    let shown = apply_dismissed(filter_emails(raw, &settings), &dismissed);
+
+    // Cache: reuse summaries by id; only call AI for ids we haven't seen.
+    let cache_snapshot = summary_cache.lock().unwrap().clone();
+    let mut need_ai: Vec<EmailSummary> = Vec::new();
+    for e in &shown {
+        if !cache_snapshot.contains_key(&e.id) {
+            need_ai.push(e.clone());
+        }
+    }
+    let fresh = if !settings.openrouter_key.is_empty() && !need_ai.is_empty() {
+        summarize_emails(&need_ai, &settings).await?
+    } else {
+        Vec::new()
+    };
+    {
+        let mut cache = summary_cache.lock().unwrap();
+        for s in &fresh {
+            cache.insert(s.id.clone(), s.clone());
+        }
+        let ids: std::collections::HashSet<String> = shown.iter().map(|e| e.id.clone()).collect();
+        cache.retain(|id, _| ids.contains(id)); // prune: only keep currently shown ids
+    }
+    let emails = merge_summaries(&shown, &cache_snapshot, &fresh);
 
     // Nói khi có email MỚI (số lượng tăng so với lần poll trước).
     // count_state LUÔN sync sau mỗi lần get, độc lập với việc có nói hay
@@ -232,6 +259,7 @@ fn main() {
         .manage(Mutex::new(Vec::<EmailSummary>::new()))
         .manage(Mutex::new(0usize)) // EMAIL_COUNT
         .manage(Mutex::new(Vec::<String>::new())) // DISMISSED
+        .manage(Mutex::new(HashMap::<String, EmailSummary>::new())) // SUMMARY_CACHE
         .invoke_handler(tauri::generate_handler![
             get_emails,
             approve_email,

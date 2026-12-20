@@ -5,6 +5,7 @@ pub mod voice;
 pub use voice::{list_voices, speak};
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -215,18 +216,12 @@ async fn gmail_access_token(settings: &AppSettings) -> Result<String, String> {
         .ok_or("No access token in token response".to_string())
 }
 
-pub async fn fetch_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
-    if settings.gmail_configured() {
-        let gmail_emails = fetch_gmail_emails(settings).await?;
-        if !settings.openrouter_key.is_empty() {
-            return summarize_emails(&gmail_emails, settings).await;
-        }
-        return Ok(gmail_emails);
+/// Fetch unread Gmail messages WITHOUT AI summarization. Returns an empty
+/// list when Gmail is not configured (same contract the old fetch_emails had).
+pub async fn fetch_raw_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
+    if !settings.gmail_configured() {
+        return Ok(vec![]);
     }
-    Ok(vec![])
-}
-
-async fn fetch_gmail_emails(settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
     let access_token = gmail_access_token(settings).await?;
     let client = reqwest::Client::new();
 
@@ -316,7 +311,27 @@ pub fn apply_dismissed(emails: Vec<EmailSummary>, dismissed: &[String]) -> Vec<E
         .collect()
 }
 
-async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
+/// Combine the shown list with fresh AI summaries and cached ones, preserving
+/// the order of `shown`. Per email priority: fresh > cache > shown itself.
+pub fn merge_summaries(
+    shown: &[EmailSummary],
+    cache: &HashMap<String, EmailSummary>,
+    fresh: &[EmailSummary],
+) -> Vec<EmailSummary> {
+    shown
+        .iter()
+        .map(|e| {
+            fresh
+                .iter()
+                .find(|f| f.id == e.id)
+                .or_else(|| cache.get(&e.id))
+                .cloned()
+                .unwrap_or_else(|| e.clone())
+        })
+        .collect()
+}
+
+pub async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
     let client = reqwest::Client::new();
     let mut summarized = Vec::new();
 
@@ -591,5 +606,23 @@ mod tests {
         let got = apply_dismissed(emails, &["2".to_string()]);
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|e| e.id != "2"));
+    }
+
+    #[test]
+    fn test_merge_summaries_prefers_fresh_then_cache_keeps_order() {
+        use std::collections::HashMap;
+        let mk = |id: &str, summary: &str| EmailSummary {
+            id: id.into(), subject: "".into(), sender: "".into(),
+            snippet: "".into(), summary: summary.into(), draft_reply: "".into(),
+        };
+        let shown = vec![mk("1", "raw1"), mk("2", "raw2"), mk("3", "raw3")];
+        let mut cache = HashMap::new();
+        cache.insert("2".to_string(), mk("2", "cached2"));
+        let fresh = vec![mk("3", "ai3")];
+        let got = merge_summaries(&shown, &cache, &fresh);
+        assert_eq!(got.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["1", "2", "3"]);
+        assert_eq!(got[0].summary, "raw1");   // không cache, không fresh -> giữ nguyên (đã fallback snippet)
+        assert_eq!(got[1].summary, "cached2");
+        assert_eq!(got[2].summary, "ai3");
     }
 }
