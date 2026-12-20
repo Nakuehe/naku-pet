@@ -4,7 +4,7 @@ use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_rea
 use serde_json;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 type SettingsState = Mutex<AppSettings>;
 type EmailsState = Mutex<Vec<EmailSummary>>;
@@ -177,12 +177,24 @@ async fn set_listening(
     app: AppHandle,
 ) -> Result<String, String> {
     if enabled {
+        if !voice.lock().unwrap().is_alive() {
+            return Err("Audio thread không chạy — hãy khởi động lại app".to_string());
+        }
         // Model chưa có -> tải lần đầu (~31 MB) rồi mới bật nghe
         if !stt::model_ready() {
             voice.lock().unwrap().stop();
             stt::download_model(&app).await.map_err(|e| format!("Tải model thất bại: {}", e))?;
         }
-        voice.lock().unwrap().start();
+        if !voice.lock().unwrap().start() {
+            // Thread có thể vừa chết sau khi check alive: reset UI + báo lỗi rõ ràng.
+            if let Some(win) = app.get_webview_window("pet") {
+                let _ = win.emit("listening-mode", false);
+            }
+            return Err(
+                "Không bật được chế độ nghe (micro không tồn tại hoặc audio thread đã chết)"
+                    .to_string(),
+            );
+        }
         Ok("Đang nghe - nói \"Naku\" để gọi pet".to_string())
     } else {
         voice.lock().unwrap().stop();

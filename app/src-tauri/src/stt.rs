@@ -5,7 +5,7 @@
 //! Tauri commands gửi Start/Stop qua mpsc channel.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -133,6 +133,7 @@ enum Msg {
 pub struct VoiceEngine {
     tx: Mutex<Sender<Msg>>,
     listening: Arc<Mutex<bool>>,
+    alive: Arc<AtomicBool>,
 }
 
 impl VoiceEngine {
@@ -143,6 +144,18 @@ impl VoiceEngine {
     pub fn stop(&self) -> bool { self.send(Msg::Stop) }
     pub fn is_listening(&self) -> bool {
         *self.listening.lock().unwrap()
+    }
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// Set `alive=false` trên MỌI đường thoát của audio thread (no-mic return,
+/// Disconnected break, hết loop) — Drop chạy khi closure của thread kết thúc.
+struct AliveGuard(Arc<AtomicBool>);
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -316,6 +329,20 @@ mod tests {
         trim_keep_tail(&mut v3, 4);
         assert_eq!(v3, vec![0.0, 1.0, 2.0, 3.0]);
     }
+
+    #[test]
+    fn test_voice_engine_start_fails_when_worker_gone() {
+        use std::sync::mpsc::channel;
+        let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
+        drop(rx); // worker biến mất
+        let engine = VoiceEngine {
+            tx: Mutex::new(tx),
+            listening: Arc::new(Mutex::new(false)),
+            alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        assert!(!engine.start());
+        assert!(!engine.stop());
+    }
 }
 
 /// Mở URL đa nền tảng: macOS `open`, Windows `start`, Linux `xdg-open`
@@ -369,6 +396,8 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
     let listening2 = listening.clone();
     let last_transcript: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let last2 = last_transcript.clone();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive2 = alive.clone();
 
     std::thread::Builder::new()
         .name("naku-audio".into())
@@ -376,6 +405,7 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
             // Clone cho audio thread; bản gốc giữ lại cho VoiceEngine
             let tx = tx.clone();
             move || {
+                let _guard = AliveGuard(alive2);
                 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
                 let host = cpal::default_host();
@@ -588,5 +618,6 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
     VoiceEngine {
         tx: Mutex::new(tx),
         listening,
+        alive,
     }
 }
