@@ -11,6 +11,11 @@ type VoiceState = Mutex<stt::VoiceEngine>;
 type EmailCountState = Mutex<usize>;
 type DismissedState = Mutex<Vec<String>>;
 
+/// Chỉ nói khi số lượng email TĂNG so với lần poll trước và TTS đang bật.
+fn should_announce(prev: usize, current: usize, tts_enabled: bool) -> bool {
+    tts_enabled && current > prev
+}
+
 #[tauri::command]
 async fn get_emails(
     settings: State<'_, SettingsState>,
@@ -25,22 +30,22 @@ async fn get_emails(
     // Respect the notification-source toggles (facebook/tiktok arrive by email).
     let emails = apply_dismissed(filter_emails(fetch_emails(&settings).await?, &settings), &dismissed);
 
-    // Nói khi có email MỚI (số lượng tăng so với lần poll trước)
-    if settings.tts_enabled && !emails.is_empty() {
-        let prev = *count_state.lock().unwrap();
-        if emails.len() > prev {
-            let from_fb = emails.iter().any(|e| e.sender.to_lowercase().contains("facebook"));
-            let from_tt = emails.iter().any(|e| e.sender.to_lowercase().contains("tiktok"));
-            let line = match (from_fb, from_tt) {
-                (true, false) => format!("Có {} email mới, có thông báo từ Facebook!", emails.len()),
-                (false, true) => format!("Có {} email mới, có thông báo từ TikTok!", emails.len()),
-                (true, true) => format!("Có {} email mới từ Facebook và TikTok!", emails.len()),
-                _ => format!("Có {} email mới nha!", emails.len()),
-            };
-            let _ = speak(&line, &settings.tts_voice);
-            *count_state.lock().unwrap() = emails.len();
-        }
+    // Nói khi có email MỚI (số lượng tăng so với lần poll trước).
+    // count_state LUÔN sync sau mỗi lần get, độc lập với việc có nói hay
+    // không — trước đây prev kẹt lại khi TTS tắt hoặc khi số lượng giảm.
+    let prev = *count_state.lock().unwrap();
+    if should_announce(prev, emails.len(), settings.tts_enabled) {
+        let from_fb = emails.iter().any(|e| e.sender.to_lowercase().contains("facebook"));
+        let from_tt = emails.iter().any(|e| e.sender.to_lowercase().contains("tiktok"));
+        let line = match (from_fb, from_tt) {
+            (true, false) => format!("Có {} email mới, có thông báo từ Facebook!", emails.len()),
+            (false, true) => format!("Có {} email mới, có thông báo từ TikTok!", emails.len()),
+            (true, true) => format!("Có {} email mới từ Facebook và TikTok!", emails.len()),
+            _ => format!("Có {} email mới nha!", emails.len()),
+        };
+        let _ = speak(&line, &settings.tts_voice);
     }
+    *count_state.lock().unwrap() = emails.len();
 
     // Remember what we showed the user so approve_email can find the drafts.
     let mut latest = emails_state.lock().unwrap();
@@ -250,4 +255,17 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running naku-pet");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_announce;
+
+    #[test]
+    fn test_should_announce() {
+        assert!(should_announce(0, 2, true));
+        assert!(!should_announce(3, 2, true));  // số lượng giảm: không nói
+        assert!(!should_announce(0, 2, false)); // TTS tắt: không nói
+        assert!(!should_announce(2, 2, true));  // không tăng: không nói
+    }
 }
