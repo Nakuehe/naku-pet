@@ -50,8 +50,7 @@ pub fn voice_available(name: &str) -> bool {
     }
 }
 
-/// Timestamp (unix ms) lần TTS gần nhất + mốc kết thúc guard chống echo.
-pub static LAST_TTS_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// Mốc kết thúc guard chống echo (xem tts_guard_until).
 static TTS_GUARD_UNTIL_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn now_ms() -> i64 {
@@ -91,7 +90,6 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .args(&args)
             .spawn()
             .map_err(|e| format!("Failed to speak: {}", e))?;
-        LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         let est = (text.chars().count() as i64 * 100 + 1200).min(8000);
         TTS_GUARD_UNTIL_MS.store(now_ms() + est, std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: `say` tự phát trong background process
@@ -119,7 +117,6 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .spawn()
             .map_err(|e| format!("Failed to speak (powershell): {}", e))?;
-        LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         let est = (text.chars().count() as i64 * 100 + 1200).min(8000);
         TTS_GUARD_UNTIL_MS.store(now_ms() + est, std::sync::atomic::Ordering::Relaxed);
         // fire-and-forget: process PowerShell tự phát rồi thoát
@@ -138,6 +135,10 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
 }
 
 /// Liệt kê voice đã cài trên máy: (name, locale)
+// allow(clippy::needless_return): các nhánh #[cfg] là statement trong thân hàm —
+// xóa `return` sẽ khiến giá trị bị drop và rơi xuống cuối hàm (không compile
+// trên nền tảng liên quan). Đây là false-positive với cfg-block.
+#[allow(clippy::needless_return)]
 pub fn list_voices() -> Result<Vec<(String, String)>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -197,5 +198,14 @@ mod tests {
         if let Some((first, _)) = list_voices().unwrap().first() {
             assert!(voice_available(first)); // voice thật đầu tiên trên máy phải được nhận
         }
+    }
+
+    // Hồi quy: list_voices refactor qua parse_say_voices (task 10) và clippy
+    // --fix có thể phá nhánh cfg của list_voices — test này bắt nếu sai.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_list_voices_nonempty() {
+        let voices = list_voices().unwrap();
+        assert!(!voices.is_empty(), "say -v '?' phải trả về ít nhất 1 voice");
     }
 }

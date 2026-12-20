@@ -1,7 +1,6 @@
 mod stt;
 
-use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, validate_draft, AppSettings, EmailSummary, list_voices, send_email, speak};
-use serde_json;
+use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, validate_draft, AppSettings, EmailSummary, send_email, speak};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -161,14 +160,6 @@ fn test_connection(settings: State<'_, SettingsState>) -> Result<String, String>
     }
 }
 
-#[tauri::command]
-fn get_config_status() -> Result<String, String> {
-    let settings = AppSettings::load().unwrap_or_default();
-    let has_api = !settings.openrouter_key.is_empty();
-    let has_gmail = !settings.gmail_client_id.is_empty();
-    Ok(format!("{{\"has_api\": {}, \"has_gmail\": {}}}", has_api, has_gmail))
-}
-
 // ===== Voice commands =====
 
 #[tauri::command]
@@ -204,17 +195,6 @@ async fn set_listening(
 }
 
 #[tauri::command]
-fn listening_status(voice: State<'_, VoiceState>) -> Result<bool, String> {
-    Ok(voice.lock().unwrap().is_listening())
-}
-
-#[tauri::command]
-async fn ensure_model(app: AppHandle) -> Result<String, String> {
-    stt::download_model(&app).await?;
-    Ok("Model Whisper sẵn sàng".to_string())
-}
-
-#[tauri::command]
 fn speak_line(settings: State<'_, SettingsState>, text: String, voice: Option<String>) -> Result<(), String> {
     let s = settings.lock().unwrap();
     if s.tts_enabled {
@@ -222,11 +202,6 @@ fn speak_line(settings: State<'_, SettingsState>, text: String, voice: Option<St
         speak(&text, &v)?;
     }
     Ok(())
-}
-
-#[tauri::command]
-fn get_voices() -> Result<Vec<(String, String)>, String> {
-    list_voices()
 }
 
 /// Show (or focus) the settings window. It is defined in tauri.conf.json as a
@@ -280,13 +255,9 @@ fn main() {
             get_settings,
             save_settings,
             test_connection,
-            get_config_status,
             open_settings,
             set_listening,
-            listening_status,
-            ensure_model,
-            speak_line,
-            get_voices
+            speak_line
         ])
         .setup(|app| {
             // Khởi động audio worker (thread riêng sở hữu cpal stream)

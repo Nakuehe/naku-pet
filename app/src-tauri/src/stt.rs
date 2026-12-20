@@ -132,7 +132,6 @@ enum Msg {
 
 pub struct VoiceEngine {
     tx: Mutex<Sender<Msg>>,
-    listening: Arc<Mutex<bool>>,
     alive: Arc<AtomicBool>,
 }
 
@@ -142,9 +141,6 @@ impl VoiceEngine {
     }
     pub fn start(&self) -> bool { self.send(Msg::Start) }
     pub fn stop(&self) -> bool { self.send(Msg::Stop) }
-    pub fn is_listening(&self) -> bool {
-        *self.listening.lock().unwrap()
-    }
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
@@ -258,7 +254,7 @@ fn percent_encode(s: &str) -> String {
     for b in s.as_bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
-            b' ' => out.push_str("+"),
+            b' ' => out.push('+'),
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -337,7 +333,6 @@ mod tests {
         drop(rx); // worker biến mất
         let engine = VoiceEngine {
             tx: Mutex::new(tx),
-            listening: Arc::new(Mutex::new(false)),
             alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         assert!(!engine.start());
@@ -392,8 +387,8 @@ fn execute_command(app: &AppHandle, tx: &Sender<Msg>, cmd: Command) {
 /// Khởi audio thread lúc setup. Trả engine cho state.
 pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
-    let listening = Arc::new(Mutex::new(false));
-    let listening2 = listening.clone();
+    // State machine riêng của thread (đọc trong loop, ghi ở Start/Stop).
+    let listening2 = Arc::new(Mutex::new(false));
     let last_transcript: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let last2 = last_transcript.clone();
     let alive = Arc::new(AtomicBool::new(true));
@@ -510,7 +505,6 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                                             *listening2.lock().unwrap() = true;
                                             stream = Some(s);
                                             eprintln!("[naku] listening mode ON");
-                                            let _ = listening2.clone();
                                             if let Some(win) = app.get_webview_window("pet") {
                                                 let _ = win.emit("listening-mode", true);
                                             }
@@ -617,7 +611,6 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
 
     VoiceEngine {
         tx: Mutex::new(tx),
-        listening,
         alive,
     }
 }
