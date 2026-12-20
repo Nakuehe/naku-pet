@@ -24,6 +24,14 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Keep only the last `keep` samples — buffer audio không được phình vô hạn
+/// khi bật chế độ nghe (~64KB/giờ nếu không cắt).
+fn trim_keep_tail(buf: &mut Vec<f32>, keep: usize) {
+    if buf.len() > keep {
+        buf.drain(..buf.len() - keep);
+    }
+}
+
 pub fn model_path() -> PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -295,6 +303,19 @@ mod tests {
         assert!(matches!(parse_command("naku mở email nha"), Some(Command::ShowPanel)));
         assert!(parse_command("xin chào buổi sáng an lành đi nha").is_none());
     }
+
+    #[test]
+    fn test_trim_keep_tail() {
+        let mut v: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        trim_keep_tail(&mut v, 4);
+        assert_eq!(v, vec![6.0, 7.0, 8.0, 9.0]);
+        let mut v2: Vec<f32> = (0..3).map(|i| i as f32).collect();
+        trim_keep_tail(&mut v2, 4);
+        assert_eq!(v2, vec![0.0, 1.0, 2.0]);
+        let mut v3: Vec<f32> = (0..4).map(|i| i as f32).collect();
+        trim_keep_tail(&mut v3, 4);
+        assert_eq!(v3, vec![0.0, 1.0, 2.0, 3.0]);
+    }
 }
 
 /// Mở URL đa nền tảng: macOS `open`, Windows `start`, Linux `xdg-open`
@@ -454,6 +475,8 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                                 match make_stream() {
                                     Ok(s) => {
                                         if s.play().is_ok() {
+                                            // Phiên nghe mới: bỏ âm thanh cũ của phiên trước.
+                                            buffer.lock().unwrap().clear();
                                             *listening2.lock().unwrap() = true;
                                             stream = Some(s);
                                             eprintln!("[naku] listening mode ON");
@@ -496,13 +519,18 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                     // Đang nghe: transcribe window 4s mỗi ~2s
                     std::thread::sleep(Duration::from_millis(1500));
                     let window: Vec<f32> = {
-                        let b = buffer.lock().unwrap();
-                        b.iter()
+                        let mut b = buffer.lock().unwrap();
+                        let w: Vec<f32> = b
+                            .iter()
                             .rev()
                             .take(SAMPLE_RATE as usize * window_secs)
                             .rev()
                             .cloned()
-                            .collect()
+                            .collect();
+                        // Trim NGAY SAU khi extract: buffer giữ tối đa ~window_secs mẫu,
+                        // âm đã transcribe không còn góp phần vào window sau.
+                        trim_keep_tail(&mut b, SAMPLE_RATE as usize * window_secs);
+                        w
                     };
                     if window.len() < SAMPLE_RATE as usize * 2 {
                         eprintln!("[naku] buffer nhỏ ({}) - chưa đủ 2s", window.len());
