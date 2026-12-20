@@ -14,12 +14,17 @@ fn sanitize(text: &str) -> String {
 }
 
 /// Parse output của `say -v '?'`: mỗi dòng dạng "Name  locale  # comment".
+/// Tên voice CÓ THỂ chứa khoảng trắng ("Bad News", "Eddy (English (US))") —
+/// locale luôn là token cuối trước '#', nên name = toàn bộ token trừ token cuối.
 #[cfg(target_os = "macos")]
 fn parse_say_voices(text: &str) -> Vec<(String, String)> {
     let mut voices = Vec::new();
     for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if let (Some(name), Some(locale)) = (parts.next(), parts.next()) {
+        let before_comment = line.split('#').next().unwrap_or(line);
+        let parts: Vec<&str> = before_comment.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let name = parts[..parts.len() - 1].join(" ");
+            let locale = parts[parts.len() - 1];
             voices.push((name.to_string(), locale.to_string()));
         }
     }
@@ -184,11 +189,16 @@ mod tests {
     #[test]
     fn test_parse_say_voices() {
         let text = "Linh              vi_VN    # Hello, my name is Linh.\n\
-                    Albert             en_US    # Hello, my name is Albert.\n";
+                    Albert             en_US    # Hello, my name is Albert.\n\
+                    Bad News           en_US    # Hello, my name is Bad News.\n\
+                    Eddy (English (US)) en_US   # Hello, my name is Eddy.\n";
         let voices = parse_say_voices(text);
-        assert_eq!(voices.len(), 2);
+        assert_eq!(voices.len(), 4);
         assert_eq!(voices[0], ("Linh".to_string(), "vi_VN".to_string()));
         assert_eq!(voices[1], ("Albert".to_string(), "en_US".to_string()));
+        // Tên voice nhiều từ phải giữ toàn bộ token trừ token cuối (locale) làm name
+        assert_eq!(voices[2], ("Bad News".to_string(), "en_US".to_string()));
+        assert_eq!(voices[3], ("Eddy (English (US))".to_string(), "en_US".to_string()));
     }
 
     #[cfg(target_os = "macos")]
