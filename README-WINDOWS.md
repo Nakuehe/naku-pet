@@ -18,7 +18,7 @@ git push
 ### Bước 3: Download installer
 - Đợi 10-15 phút build xong
 - Vào **Releases**: https://github.com/Nakuehe/naku-pet/releases
-- Download `NakuPet_0.1.0_x64-setup.exe`
+- Download `Naku Pet_<version>_x64-setup.exe` (ví dụ `Naku Pet_0.1.4_x64-setup.exe` — theo version trong Release hiện hành)
 
 ### Bước 4: Install trên Windows
 1. Double-click file `.exe`

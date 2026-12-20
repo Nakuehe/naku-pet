@@ -1,6 +1,6 @@
 [package]
 name = "naku-pet"
-version = "0.1.0"
+version.workspace = true
 description = "A floating pet agent for email and notifications"
 authors = ["Naku"]
 license = ""

@@ -1,10 +1,9 @@
 {
   "productName": "Naku Pet",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.naku.pet",
   "build": {
-    "frontendDist": "./src",
-    "devUrl": "http://localhost:1420"
+    "frontendDist": "./src"
   },
   "app": {
     "withGlobalTauri": true,
