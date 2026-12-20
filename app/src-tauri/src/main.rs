@@ -1,6 +1,6 @@
 mod stt;
 
-use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, AppSettings, EmailSummary, list_voices, send_email, speak};
+use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, validate_draft, AppSettings, EmailSummary, list_voices, send_email, speak};
 use serde_json;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -95,6 +95,7 @@ async fn approve_email(
 
     match email {
         Some(email) => {
+            validate_draft(&email.draft_reply)?;
             let settings = settings.lock().unwrap().clone();
             send_email(&settings, &email_id, &email.draft_reply).await
                 .map(|_| "Email sent successfully".to_string())

@@ -356,6 +356,15 @@ fn fallback_summary(email: &EmailSummary) -> EmailSummary {
     e
 }
 
+/// Approve chỉ được gửi khi có draft thật — chặn gửi email rỗng/lẫn cho người nhận.
+pub fn validate_draft(draft: &str) -> Result<(), String> {
+    if draft.trim().is_empty() {
+        Err("Draft is empty - configure OpenRouter or dismiss this email".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 pub async fn summarize_emails(emails: &[EmailSummary], settings: &AppSettings) -> Result<Vec<EmailSummary>, String> {
     let client = reqwest::Client::new();
     let mut summarized = Vec::new();
@@ -685,5 +694,12 @@ mod tests {
         };
         let got2 = fallback_summary(&email2);
         assert_eq!(got2.summary, "already"); // summary có sẵn thì giữ
+    }
+
+    #[test]
+    fn test_validate_draft() {
+        assert!(validate_draft("Hello!").is_ok());
+        assert!(validate_draft("").is_err());
+        assert!(validate_draft("   \n ").is_err());
     }
 }

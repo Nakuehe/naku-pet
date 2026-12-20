@@ -400,6 +400,11 @@
                         approve.className = 'btn';
                         approve.textContent = 'Approve';
                         approve.addEventListener('click', () => approveEmail(email.id));
+                        if (!email.draft_reply) {
+                            approve.disabled = true;
+                            approve.style.opacity = '0.4';
+                            approve.title = 'No draft reply available';
+                        }
 
                         const deny = document.createElement('button');
                         deny.className = 'btn btn-deny';
