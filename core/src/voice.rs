@@ -13,6 +13,43 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
+/// Parse output của `say -v '?'`: mỗi dòng dạng "Name  locale  # comment".
+#[cfg(target_os = "macos")]
+fn parse_say_voices(text: &str) -> Vec<(String, String)> {
+    let mut voices = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(name), Some(locale)) = (parts.next(), parts.next()) {
+            voices.push((name.to_string(), locale.to_string()));
+        }
+    }
+    voices
+}
+
+/// Voice name có tồn tại trên máy không (macOS: `say -v '?'`, so khớp
+/// bỏ qua hoa/thường). Tên rỗng hoặc nền tảng khác -> true (Windows SAPI
+/// đã tự fallback trong speak); không chạy được `say` -> không chặn phát tiếng.
+pub fn voice_available(name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let name = name.trim();
+        if name.is_empty() {
+            return true;
+        }
+        match std::process::Command::new("say").args(["-v", "?"]).output() {
+            Ok(out) => parse_say_voices(&String::from_utf8_lossy(&out.stdout))
+                .iter()
+                .any(|(v, _)| v.eq_ignore_ascii_case(name)),
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        true
+    }
+}
+
 /// Timestamp (unix ms) lần TTS gần nhất + mốc kết thúc guard chống echo.
 pub static LAST_TTS_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static TTS_GUARD_UNTIL_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -37,8 +74,21 @@ pub fn speak(text: &str, voice: &str) -> Result<(), String> {
     let text = sanitize(text);
     #[cfg(target_os = "macos")]
     {
+        // Voice không tồn tại (gõ sai, chưa cài) -> không im lặng: fallback
+        // giọng mặc định của hệ thống để user vẫn nghe được pet nói.
+        let v = voice.trim();
+        let use_default = v.is_empty() || !voice_available(v);
+        if !v.is_empty() && use_default {
+            eprintln!("[naku] voice '{}' not found, falling back to system default", v);
+        }
+        let mut args: Vec<&str> = Vec::new();
+        if !use_default {
+            args.push("-v");
+            args.push(v);
+        }
+        args.push(&text);
         std::process::Command::new("say")
-            .args(["-v", voice, &text])
+            .args(&args)
             .spawn()
             .map_err(|e| format!("Failed to speak: {}", e))?;
         LAST_TTS_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
@@ -96,15 +146,8 @@ pub fn list_voices() -> Result<Vec<(String, String)>, String> {
             .output()
             .map_err(|e| format!("Failed to list voices: {}", e))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let mut voices = Vec::new();
-        for line in text.lines() {
-            // Dạng: "Linh              vi_VN    # Hello, my name is Linh."
-            let mut parts = line.split_whitespace();
-            if let (Some(name), Some(locale)) = (parts.next(), parts.next()) {
-                voices.push((name.to_string(), locale.to_string()));
-            }
-        }
-        return Ok(voices);
+        // Dạng: "Linh              vi_VN    # Hello, my name is Linh."
+        return Ok(parse_say_voices(&text));
     }
     #[cfg(windows)]
     {
@@ -129,5 +172,30 @@ pub fn list_voices() -> Result<Vec<(String, String)>, String> {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         return Ok(vec![]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_parse_say_voices() {
+        let text = "Linh              vi_VN    # Hello, my name is Linh.\n\
+                    Albert             en_US    # Hello, my name is Albert.\n";
+        let voices = parse_say_voices(text);
+        assert_eq!(voices.len(), 2);
+        assert_eq!(voices[0], ("Linh".to_string(), "vi_VN".to_string()));
+        assert_eq!(voices[1], ("Albert".to_string(), "en_US".to_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_voice_available() {
+        assert!(!voice_available("FakeVoice12345"));
+        if let Some((first, _)) = list_voices().unwrap().first() {
+            assert!(voice_available(first)); // voice thật đầu tiên trên máy phải được nhận
+        }
     }
 }
