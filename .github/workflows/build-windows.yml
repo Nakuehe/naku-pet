@@ -48,9 +48,18 @@ jobs:
           $conf = Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           "version=$($conf.version)" >> $env:GITHUB_OUTPUT
 
+      # Re-run workflow mà không bump version -> tag v<version> đã tồn tại ->
+      # softprops/action-gh-release trả 422. Xoá release+tag cũ trước (idempotent).
+      - name: Remove previous release for this version (idempotent re-runs)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete "v${{ steps.ver.outputs.version }}" --cleanup-tag --yes
+        continue-on-error: true
+
       - name: Create GitHub Release
         id: create_release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: Naku Pet v${{ steps.ver.outputs.version }}
@@ -65,7 +74,7 @@ jobs:
             - ⚙️ Settings window cho API configuration
 
             ### Installation
-            1. Download `Naku Pet_0.1.0_x64-setup.exe`
+            1. Download `Naku Pet_${{ steps.ver.outputs.version }}_x64-setup.exe`
             2. Chạy installer
             3. Mở Naku Pet từ Start Menu
 
