@@ -1,0 +1,183 @@
+================================================================================
+BÁO CÁO RÀ SOÁT & SỬA LỖI — NAKU PET (BẢN CUỐI)
+================================================================================
+Ngày: 2026-12-20
+Dự án: ~/hermes/naku-pet (Tauri v2 desktop pet — Rust workspace + HTML/JS webview)
+Trạng thái: ✅ HOÀN THÀNH — 15/15 task plan + final review (reviewer mới) + 1 fix pass
+Phạm vi: 17 commits trên master (c67d89c → 0cfa8a5), ~24 files thay đổi
+Kế hoạch: docs/superpowers/plans/2026-12-20-naku-pet-bugfix.md
+Quality gate: 18/18 unit tests xanh · clippy 0 warning (default targets) ·
+actionlint sạch · reviewer verdict: "With fixes" → đã fix xong mục Important
+
+--------------------------------------------------------------------------------
+I. 18 LỖI AUDIT — TRẠNG THÁI (số theo bảng plan)
+--------------------------------------------------------------------------------
+ĐÃ SỬA + ĐÃ REVIEW:
+  #1  Dismiss không hiệu lực (email UNREAD bị fetch lại)     [task 1 — ae054a8]
+  #2  Click đầu tiên vào pet không mở panel                  [task 2 — 83881f7]
+  #3  Status Settings chỉ hiện lần đầu                       [task 3 — 5412851]
+  #4  Bộ đếm TTS "email mới" kẹt prev                        [task 4 — 34f1bc2]
+  #5  Poll 60s summarize lại toàn bộ bằng AI (tốn API)      [task 5 — ca56919]
+  #6  Leak buffer audio ~230MB/giờ khi bật nghe              [task 6 — 66cefe3]
+  #7  set_listening báo "Đang nghe" sai khi thread chết      [task 7 — 8c18110]
+  #8  Một message/email lỗi giết cả đợt quét                 [task 8 — 07a706e]
+  #9  Approve gửi draft rỗng/"No draft available" thật      [task 9 — 7145e4b]
+  #14 Voice TTS sai tên → im lặng, Test Voice vẫn báo ✓     [task 10 — 77adfdb]
+  #16 Clippy 3 warnings                                      [task 11 — a72dc81]
+  #17 Dead code (LAST_TTS_MS, 4 command chết, clone vô nghĩa)[task 11 — a72dc81]
+ĐÃ SỬA (hạ tầng):
+  #12 Version lệch Cargo 0.1.0 / conf 0.1.3 → đồng bộ 0.1.4 [task 12 — 1111ae7]
+  #13 File chết (src/main.rs, installer.nsi, assets/ gốc)   [task 12 — 1111ae7]
+  #18 devUrl trỏ localhost:1420 → blank page khi dev        [task 12 — 1111ae7]
+  #10 Windows CI: 422 tag trùng + hardcode tên file +       [task 13 — fb762e9]
+      action-gh-release@v1 (node16 deprecated) → v2
+  #15 Repo phình: builds/ (app 16MB + DMG) được track       [task 14 — 6aad96b]
+  #11 BUILD_STATUS.md lỗi thời                              [task 15 — 553db81]
+FIX PASS SAU REVIEW:
+  Regression do task 10: parse_say_voices chỉ lấy token đầu [0cfa8a5]
+  → voice nhiều từ hợp lệ ("Bad News", "Eddy (English (US))")
+    bị từ chối nhầm, fallback mặc định + log sai. Đã sửa theo
+    RED→GREEN (test mở rộng 4 case).
+
+--------------------------------------------------------------------------------
+II. 17 COMMIT (c67d89c → 0cfa8a5, trên master)
+--------------------------------------------------------------------------------
+69af644 docs: implementation plan (15 task)
+ae054a8 fix: dismiss email thật sự hiệu lực
+83881f7 fix: click đầu tiên mở được panel email
+5412851 fix: status message Settings hiện lại sau auto-hide
+34f1bc2 fix: bộ đếm TTS email mới luôn sync
+ca56919 feat: filter trước AI + cache summary theo id
+66cefe3 fix: trim audio buffer + clear khi Start (hết leak)
+8c18110 fix: set_listening báo lỗi khi audio thread chết
+07a706e fix: skip message/email lỗi thay vì fail cả batch
+7145e4b fix: chặn approve draft rỗng
+77adfdb feat: validate tên voice TTS + fallback mặc định
+a72dc81 chore: xóa dead code + clippy 0 warning
+1111ae7 chore: sync version 0.1.4 + xóa file chết + bỏ devUrl
+fb762e9 fix(ci): release idempotent + tên file động + action v2
+6aad96b chore: untrack builds/ + README
+553db81 docs: refresh BUILD_STATUS
+0cfa8a5 fix: parse multi-word macOS voice names (fix pass review)
+
+--------------------------------------------------------------------------------
+III. FINAL REVIEW (reviewer mới, read-only, 16 commits/115KB diff)
+--------------------------------------------------------------------------------
+Verdict: "With fixes" — 0 Critical, 1 Important, 2 Minor.
+- Important (ĐÃ FIX 0cfa8a5): parse_say_voices cắt tên voice nhiều từ →
+  voice hợp lệ bị voice_available từ chối. Reviewer chứng minh trên máy
+  (`say -v "Bad News"` exit=0, phát audio thật). Fix: name = toàn bộ token
+  trừ token cuối (locale), bỏ comment sau '#'. Test RED→GREEN thật
+  (RED: ("Bad","News") ≠ ("Bad News","en_US")).
+- Minor 1 (DEFERRED — user quyết): voice_available spawn `say -v '?'` mỗi
+  lần speak() (~50-100ms trên audio thread) → nên cache OnceLock/phiên.
+- Minor 2 (DEFERRED — user quyết): `clippy --all-targets` còn 3 warning
+  PRE-EXISTING trong test code (không thuộc gate default đã tuyên bố).
+- Review Focus 5/5: #1 #2 #3 #5 đạt; #4 đạt sau fix pass.
+- Reviewer xác nhận reproduce quality gate: 18 test xanh, clippy 0,
+  actionlint sạch, builds/ untrack đúng, avatar thật còn ở đúng chỗ.
+- Reviewer strengths (trích): không giữ Mutex lock qua await point; XSS-safe
+  (textContent); batch resilience 2 lớp; guard empty-draft 2 lớp; AliveGuard
+  cover mọi đường thoát thread.
+
+--------------------------------------------------------------------------------
+IV. HANDOFF — QA THỦ CÔNG CẦN BẠN LÀ
+--------------------------------------------------------------------------------
+1. Chạy app: click pet LẦN ĐẦU mở panel; Dismiss 1 email → không hiện lại
+   (kể cả sau restart, khi mạng bật).
+2. Settings: bấm Save/Test nhiều lần liên tiếp → message nào cũng hiện.
+3. Bật nghe, nói "Naku mở youtube" / "Naku dừng nghe"; để yên 5 phút xem
+   RAM tiến trình naku-pet (Activity Monitor) không tăng liên tục.
+4. Tắt micro (System Settings) → bật nghe phải báo lỗi, nút mic không kẹt.
+5. Chưa cấu hình OpenRouter: email không draft → Approve mờ; Dismiss vẫn chạy.
+6. Gõ voice bậy ("XinhDep99") → Test Voice: vẫn nghe tiếng (mặc định).
+   Thử thêm voice nhiều từ hợp lệ: "Bad News" → phải nói đúng giọng đó.
+7. Push lên GitHub → verify Windows CI + Release end-to-end (task 13).
+8. (Optional) Build lại bundle 0.1.4: `cargo tauri build` →
+   target/release/bundle/macos|dmg/.
+
+--------------------------------------------------------------------------------
+V. QUYẾT ĐỊNH CẦN BẠN CHỌN
+--------------------------------------------------------------------------------
+1. Push master lên origin? (workflow Windows CI tự chạy khi push — verify
+   end-to-end task 13). Hoặc giữ local.
+2. Build lại app/DMG 0.1.4 không? (bundle trong builds/ hiện là bản cũ 0.1.3)
+3. Sửa 2 Minor deferred không? (cache voice list + clippy --all-targets)
+4. Commit BUGFIX_REPORT.txt vào repo không? (hiện untracked)
+
+--------------------------------------------------------------------------------
+VI. QUYẾT ĐỊNH KỸ THUẬT (rulings — bản đầy đủ, theo thứ tự; ledger gốc đã xóa
+    sau khi thu thập vào đây; chi tiết trong plan + git log)
+--------------------------------------------------------------------------------
+[Setup] R1: làm việc trực tiếp trên master (plan ghi rõ, user duyệt) —
+        cost: không isolation, phải branch/merge muộn nếu cần.
+[Setup] R2: commit plan doc trước Task 1 cho git status sạch — cost: không.
+[T1]    R3: QA dismiss (GUI+Gmail thật) defer user; logic có unit test —
+        cost: hành vi deny chưa chạy thật qua GUI.
+[T2]    R4: QA panel chạy bằng browser thật (file://) thay GUI Tauri;
+        RED/GREEN quan sát được — cost: drag-vs-click trong webview thật
+        chưa chạy (logic giữ nguyên).
+[T3]    R5: QA status chạy browser in-page 2 case — cost: không.
+[T4]    R6: QA âm thanh (pet nói thật) defer user; should_announce unit-test
+        4 case — cost: TTS chưa nghe thật.
+[T5]    R7: summarize_emails làm pub theo hợp đồng interface (plan ghi nhầm
+        "đã pub") — cost: không.
+[T5]    R8: guard gmail_configured() chuyển vào fetch_raw_emails giữ hành vi
+        "chưa cấu hình → list rỗng" — cost: không.
+[T5]    R9: QA cache với Gmail/OpenRouter thật defer user — cost: mức tiết
+        kiệm API chưa prove với traffic thật.
+[T6]    R10: test code plan không compile (Range<i32> → Vec<f32>) → thêm
+        .map(|i| i as f32) — cost: không.
+[T6]    R11: QA memory (Activity Monitor) defer user; trim unit-test 3 biên —
+        cost: chưa đo thực nghiệm.
+[T7]    R12: QA tắt micro defer user; unit test prove start/stop false khi
+        worker chết — cost: race thread-chet-sau-check vẫn Err qua start()
+        false nên không hỏng.
+[T8]    R13: tách fallback_summary hàm thuần + test theo TDD (vòng lặp IO
+        không harness) — cost: hành vi skip chưa test với lỗi Gmail thật.
+[T8]    R14: QA model-sai mô phỏng defer user — cost: fallback path chưa
+        chạy với API thật.
+[T9]    R15: QA Approve-mờ defer user; validate_draft unit-test 3 case —
+        cost: UI chưa chạy thật.
+[T10]   R16: gate parse_say_voices + test bằng cfg(macos) tránh dead-code
+        warning Windows — cost: không.
+[T10]   R17: voice rỗng → skip -v (tránh `say -v ""` error im lặng) — cost: không.
+[T11]   R18: patch tool context_aware ghi hỏng 1 ký tự (`)`→`>`) — chẩn đoán
+        bằng od+rustc standalone+bisect+byte-compare, sửa, verify byte-exact.
+        Bài học: patch "Non-exact match" phải verify byte-level — cost: không
+        (file khớp dự kiến từng byte).
+[T11]   R19: xóa cascade field listening + is_listening sau khi bỏ
+        listening_status (thread giữ state machine riêng) — cost: không.
+[T11]   R20: clippy needless_return giữ return + #[allow] (xóa return phá
+        cfg-block) — cost: không.
+[T12]   R21: QA dev chạy `cargo tauri dev` thật (log listening ON/OFF + STT,
+        zero error) — cost: không; visual avatar defer user.
+[T12]   R22: commit dùng explicit paths (không add -A) để không sweep
+        BUGFIX_REPORT.txt — cost: không.
+[T13]   R23: bump action-gh-release v1→v2 (node16 deprecated, actionlint bắt)
+        — cost: v2 có thể đổi default nhỏ, không ảnh hưởng use case.
+[T13]   R24: CI end-to-end defer user push — cost: CI có thể cần chỉnh sau
+        lần chạy đầu.
+[T14]   R25: đường dẫn bundle README theo Tauri v2 default, chưa verify build
+        thật — cost: sai path 1 lần, dễ sửa.
+[Final] R26-R31: 6 mục "declined to judge" của reviewer đều accept làm
+        limitation/defer đã ruling (QA GUI, CI e2e, API thật, micro thật,
+        không chạy lại GUI, enumerate voice) — cost: từng mục ghi ở §III-IV.
+[Final] Fixed: regression voice nhiều từ (Important) — RED→GREEN, suite
+        18/18, commit 0cfa8a5.
+[Final] Minor deferred: (a) cache voice list thay vì spawn mỗi speak();
+        (b) clippy --all-targets 3 warning pre-existing trong test code.
+
+--------------------------------------------------------------------------------
+VII. SỐ LIỆU
+--------------------------------------------------------------------------------
+- Bug audit: 18 → đã sửa 18 (+1 regression phát hiện bởi review → đã fix)
+- Commits: 17 | Tests: 8 → 18 (xanh) | Clippy: 3 → 0 | Actionlint: sạch
+- Code chính: core/src/lib.rs, core/src/voice.rs,
+  app/src-tauri/src/main.rs, app/src-tauri/src/stt.rs, 2 file HTML, CI yml
+- Workspace SDD (.superpowers/sdd/<plan>/) đã xóa theo quy trình sau khi
+  thu thập toàn bộ rulings vào bản báo cáo này.
+
+================================================================================
+Hết báo cáo. File này untracked — quyết định commit ở mục V.4.
+================================================================================
