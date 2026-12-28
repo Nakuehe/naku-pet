@@ -146,6 +146,31 @@
     <p class="subtitle">Configure your API keys and preferences</p>
 
     <div class="section">
+        <div class="section-title">AI Agent & LLM Provider</div>
+        <div class="form-group">
+            <label for="llm-provider">LLM Provider</label>
+            <select id="llm-provider" style="width: 100%; padding: 10px 12px; background: #1a1a1a; border: 1px solid #444; border-radius: 8px; color: #fff; font-size: 14px;">
+                <option value="openrouter">OpenRouter (Cloud)</option>
+                <option value="ollama">Ollama (Local Offline)</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="ollama-url">Ollama Base URL</label>
+            <input type="text" id="ollama-url" placeholder="http://localhost:11434/v1">
+            <p class="hint">OpenAI-compatible endpoint of local Ollama</p>
+        </div>
+        <div class="form-group">
+            <label for="ollama-model">Ollama Model</label>
+            <input type="text" id="ollama-model" placeholder="qwen2.5:7b">
+            <p class="hint">Cần model hỗ trợ tool calling (VD: qwen2.5:7b, llama3.1)</p>
+        </div>
+        <div class="form-group">
+            <label for="agent-persona">Agent System Prompt (tùy chọn)</label>
+            <textarea id="agent-persona" placeholder="Để trống để dùng tính cách mặc định của Naku..."></textarea>
+        </div>
+    </div>
+
+    <div class="section">
         <div class="section-title">OpenRouter API</div>
         <div class="form-group">
             <label for="openrouter-key">API Key</label>
@@ -224,6 +249,10 @@
                 const res = await window.__TAURI__.core.invoke('get_settings');
                 const settings = JSON.parse(res);
                 
+                document.getElementById('llm-provider').value = settings.llm_provider || 'openrouter';
+                document.getElementById('ollama-url').value = settings.ollama_url || 'http://localhost:11434/v1';
+                document.getElementById('ollama-model').value = settings.ollama_model || 'qwen2.5:7b';
+                document.getElementById('agent-persona').value = settings.agent_persona || '';
                 document.getElementById('openrouter-key').value = settings.openrouter_key || '';
                 document.getElementById('openrouter-model').value = settings.openrouter_model || 'qwen/qwen3-32b';
                 document.getElementById('gmail-client-id').value = settings.gmail_client_id || '';
@@ -242,6 +271,10 @@
         // Save settings
         async function saveSettings() {
             const settings = {
+                llm_provider: document.getElementById('llm-provider').value || 'openrouter',
+                ollama_url: document.getElementById('ollama-url').value || 'http://localhost:11434/v1',
+                ollama_model: document.getElementById('ollama-model').value || 'qwen2.5:7b',
+                agent_persona: document.getElementById('agent-persona').value || '',
                 openrouter_key: document.getElementById('openrouter-key').value,
                 openrouter_model: document.getElementById('openrouter-model').value || 'qwen/qwen3-32b',
                 gmail_client_id: document.getElementById('gmail-client-id').value,

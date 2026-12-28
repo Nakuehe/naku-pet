@@ -28,6 +28,15 @@
         "resizable": true,
         "visible": false,
         "url": "settings.html"
+      },
+      {
+        "label": "chat",
+        "title": "Naku Agent",
+        "width": 440,
+        "height": 620,
+        "resizable": true,
+        "visible": false,
+        "url": "chat.html"
       }
     ]
   },

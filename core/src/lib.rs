@@ -1,5 +1,9 @@
-//! Naku Core: Gmail & AI Logic
+//! Naku Core: Gmail, Voice & AI Agent Logic
 
+pub mod agent;
+pub mod llm;
+pub mod memory;
+pub mod tools;
 pub mod voice;
 
 pub use voice::{list_voices, speak};
@@ -32,10 +36,24 @@ pub struct AppSettings {
     pub tts_voice: String,
     #[serde(default = "default_true")]
     pub tts_enabled: bool,
+    #[serde(default = "default_llm_provider")]
+    pub llm_provider: String,
+    #[serde(default = "default_ollama_url")]
+    pub ollama_url: String,
+    #[serde(default = "default_ollama_model")]
+    pub ollama_model: String,
+    #[serde(default)]
+    pub agent_persona: String,
+    #[serde(default = "default_max_steps")]
+    pub max_agent_steps: usize,
 }
 
 fn default_tts_voice() -> String { "Linh".to_string() }
 fn default_true() -> bool { true }
+fn default_llm_provider() -> String { "openrouter".to_string() }
+fn default_ollama_url() -> String { "http://localhost:11434/v1".to_string() }
+fn default_ollama_model() -> String { "qwen2.5:7b".to_string() }
+fn default_max_steps() -> usize { 8 }
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -50,6 +68,11 @@ impl Default for AppSettings {
             enable_tiktok: false,
             tts_voice: "Linh".to_string(),
             tts_enabled: true,
+            llm_provider: default_llm_provider(),
+            ollama_url: default_ollama_url(),
+            ollama_model: default_ollama_model(),
+            agent_persona: String::new(),
+            max_agent_steps: default_max_steps(),
         }
     }
 }

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Naku Agent</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #12141a;
+            color: #e6e8ef;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            background: #1a1d26;
+            border-bottom: 1px solid #2a2f3d;
+        }
+        .title-wrap {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+            font-size: 15px;
+        }
+        .status-pill {
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: #232836;
+            color: #8ab4f8;
+        }
+        .status-pill.busy { background: #1e3a5f; color: #7ecbff; }
+        .status-pill.wait { background: #4a2e0b; color: #fbbf24; }
+        .header-btn {
+            background: #262b38;
+            color: #cbd5e1;
+            border: 1px solid #353c4e;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .header-btn:hover { background: #323848; }
+
+        .chips {
+            display: flex;
+            gap: 6px;
+            padding: 8px 12px;
+            overflow-x: auto;
+            border-bottom: 1px solid #1f2430;
+            background: #151821;
+        }
+        .chip {
+            white-space: nowrap;
+            font-size: 11px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #222736;
+            color: #a5b4fc;
+            border: 1px solid #31384c;
+            cursor: pointer;
+        }
+        .chip:hover { background: #2b3245; }
+
+        #messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .msg {
+            max-width: 86%;
+            padding: 9px 12px;
+            border-radius: 12px;
+            font-size: 13px;
+            line-height: 1.45;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .msg.user {
+            align-self: flex-end;
+            background: #1e6feb;
+            color: #fff;
+            border-bottom-right-radius: 4px;
+        }
+        .msg.assistant {
+            align-self: flex-start;
+            background: #1e222d;
+            border: 1px solid #2d3343;
+            color: #e6e8ef;
+            border-bottom-left-radius: 4px;
+        }
+        .msg.error {
+            align-self: flex-start;
+            background: rgba(239, 68, 68, 0.14);
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            color: #fca5a5;
+        }
+        .tool-pill {
+            align-self: flex-start;
+            font-size: 11px;
+            color: #94a3b8;
+            background: #181c26;
+            border: 1px solid #282e3d;
+            border-radius: 8px;
+            padding: 5px 9px;
+            max-width: 92%;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .tool-pill.ok { border-color: #1f4d36; color: #86efac; }
+        .tool-pill.err { border-color: #5c2323; color: #fca5a5; }
+
+        .approval-card {
+            align-self: stretch;
+            background: #231c12;
+            border: 1px solid #d97706;
+            border-radius: 10px;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .approval-title {
+            font-size: 12px;
+            font-weight: 600;
+            color: #fbbf24;
+        }
+        .approval-desc {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px;
+            background: #14120e;
+            border: 1px solid #3f311b;
+            border-radius: 6px;
+            padding: 8px;
+            color: #fde68a;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 150px;
+            overflow-y: auto;
+        }
+        .approval-actions {
+            display: flex;
+            gap: 8px;
+        }
+        .btn-approve {
+            background: #16a34a;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            padding: 6px 14px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .btn-approve:hover { background: #15803d; }
+        .btn-deny {
+            background: #374151;
+            color: #e5e7eb;
+            border: none;
+            border-radius: 6px;
+            padding: 6px 14px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .btn-deny:hover { background: #4b5563; }
+
+        footer {
+            display: flex;
+            gap: 8px;
+            padding: 10px 12px;
+            background: #1a1d26;
+            border-top: 1px solid #2a2f3d;
+        }
+        #prompt {
+            flex: 1;
+            resize: none;
+            background: #12141a;
+            border: 1px solid #32384a;
+            border-radius: 8px;
+            color: #fff;
+            padding: 8px 10px;
+            font-family: inherit;
+            font-size: 13px;
+            min-height: 38px;
+            max-height: 100px;
+        }
+        #prompt:focus { outline: none; border-color: #1e90ff; }
+        #send-btn {
+            background: #1e6feb;
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            padding: 0 16px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        #send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="title-wrap">
+            <span>🐾 Naku Agent</span>
+            <span id="status" class="status-pill">Sẵn sàng</span>
+        </div>
+        <button class="header-btn" id="clear-btn">Xóa chat</button>
+    </header>
+
+    <div class="chips">
+        <button class="chip" data-q="Kiểm tra email chưa đọc giúp mình">📬 Kiểm tra email</button>
+        <button class="chip" data-q="Đọc nội dung clipboard hiện tại và tóm tắt giúp mình">📋 Đọc clipboard</button>
+        <button class="chip" data-q="Liệt kê các file trên Desktop (~/Desktop)">📁 Xem Desktop</button>
+        <button class="chip" data-q="Nhắc mình uống nước sau 15 phút nữa">⏰ Nhắc việc 15p</button>
+    </div>
+
+    <div id="messages"></div>
+
+    <footer>
+        <textarea id="prompt" rows="1" placeholder="Nhắn cho Naku (Enter để gửi, Shift+Enter xuống dòng)..."></textarea>
+        <button id="send-btn">Gửi</button>
+    </footer>
+
+    <script>
+        const messagesEl = document.getElementById('messages');
+        const promptEl = document.getElementById('prompt');
+        const sendBtn = document.getElementById('send-btn');
+        const statusEl = document.getElementById('status');
+        const clearBtn = document.getElementById('clear-btn');
+
+        let busy = false;
+
+        function setStatus(text, cls) {
+            statusEl.textContent = text;
+            statusEl.className = 'status-pill ' + (cls || '');
+        }
+
+        function scrollBottom() {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function appendMsg(role, text) {
+            const div = document.createElement('div');
+            div.className = 'msg ' + role;
+            div.textContent = text;
+            messagesEl.appendChild(div);
+            scrollBottom();
+            return div;
+        }
+
+        function appendTool(text, cls) {
+            const div = document.createElement('div');
+            div.className = 'tool-pill ' + (cls || '');
+            div.textContent = text;
+            messagesEl.appendChild(div);
+            scrollBottom();
+            return div;
+        }
+
+        function renderApprovalCard(approval) {
+            const existing = document.getElementById('pending-approval');
+            if (existing) existing.remove();
+
+            const card = document.createElement('div');
+            card.id = 'pending-approval';
+            card.className = 'approval-card';
+
+            const title = document.createElement('div');
+            title.className = 'approval-title';
+            title.textContent = '⚠️ Naku xin phép thực thi: ' + approval.tool_name;
+
+            const desc = document.createElement('div');
+            desc.className = 'approval-desc';
+            desc.textContent = approval.description || JSON.stringify(approval.arguments, null, 2);
+
+            const actions = document.createElement('div');
+            actions.className = 'approval-actions';
+
+            const approveBtn = document.createElement('button');
+            approveBtn.className = 'btn-approve';
+            approveBtn.textContent = 'Cho phép';
+            approveBtn.onclick = () => resolveApproval(true, card);
+
+            const denyBtn = document.createElement('button');
+            denyBtn.className = 'btn-deny';
+            denyBtn.textContent = 'Từ chối';
+            denyBtn.onclick = () => resolveApproval(false, card);
+
+            actions.appendChild(approveBtn);
+            actions.appendChild(denyBtn);
+            card.appendChild(title);
+            card.appendChild(desc);
+            card.appendChild(actions);
+            messagesEl.appendChild(card);
+            scrollBottom();
+            setStatus('Chờ xác nhận', 'wait');
+        }
+
+        async function resolveApproval(approved, card) {
+            card.querySelectorAll('button').forEach(b => b.disabled = true);
+            busy = true;
+            sendBtn.disabled = true;
+            setStatus(approved ? 'Đang thực thi...' : 'Đang xử lý...', 'busy');
+            try {
+                const res = await window.__TAURI__.core.invoke('agent_resolve_approval', { approved });
+                card.remove();
+                if (res.status === 'needs_approval' && res.approval) {
+                    renderApprovalCard(res.approval);
+                } else {
+                    setStatus('Sẵn sàng', '');
+                }
+            } catch (err) {
+                appendMsg('error', 'Lỗi: ' + err);
+                setStatus('Lỗi', '');
+            } finally {
+                busy = false;
+                sendBtn.disabled = false;
+            }
+        }
+
+        async function sendMessage(textOverride) {
+            const text = (textOverride !== undefined ? textOverride : promptEl.value).trim();
+            if (!text || busy) return;
+            if (textOverride === undefined) promptEl.value = '';
+
+            const existing = document.getElementById('pending-approval');
+            if (existing) existing.remove();
+
+            appendMsg('user', text);
+            busy = true;
+            sendBtn.disabled = true;
+            setStatus('Đang suy nghĩ...', 'busy');
+
+            try {
+                const res = await window.__TAURI__.core.invoke('agent_send_message', { message: text });
+                if (res.status === 'needs_approval' && res.approval) {
+                    renderApprovalCard(res.approval);
+                } else {
+                    setStatus('Sẵn sàng', '');
+                }
+            } catch (err) {
+                appendMsg('error', 'Lỗi: ' + err);
+                setStatus('Lỗi', '');
+            } finally {
+                busy = false;
+                sendBtn.disabled = false;
+                promptEl.focus();
+            }
+        }
+
+        async function loadHistory() {
+            try {
+                const data = await window.__TAURI__.core.invoke('agent_get_history');
+                messagesEl.innerHTML = '';
+                const msgs = data.messages || [];
+                if (msgs.length === 0) {
+                    appendMsg('assistant', 'Xin chào! Mình là Naku 🐾. Mình có thể đọc/ghi file, chạy lệnh, kiểm tra Gmail, tìm web, đọc clipboard và đặt nhắc việc cho bạn. Hãy thử nhắn gì đó nhé!');
+                } else {
+                    msgs.forEach(m => {
+                        if ((m.role === 'user' || m.role === 'assistant') && m.content) {
+                            appendMsg(m.role, m.content);
+                        }
+                    });
+                }
+                if (data.pending_approval) {
+                    renderApprovalCard(data.pending_approval);
+                }
+            } catch (err) {
+                appendMsg('error', 'Không tải được lịch sử: ' + err);
+            }
+        }
+
+        async function setupEvents() {
+            if (!window.__TAURI__ || !window.__TAURI__.event) return;
+            const { listen } = window.__TAURI__.event;
+            await listen('agent-event', ev => {
+                const p = ev.payload || {};
+                if (p.type === 'thinking') {
+                    setStatus('Đang suy nghĩ (bước ' + p.step + ')...', 'busy');
+                } else if (p.type === 'tool_started') {
+                    appendTool('🔧 ' + p.name + ': ' + p.summary, '');
+                } else if (p.type === 'tool_finished') {
+                    appendTool((p.ok ? '✓ ' : '✗ ') + p.name + ' → ' + p.preview, p.ok ? 'ok' : 'err');
+                } else if (p.type === 'assistant_message') {
+                    appendMsg('assistant', p.content);
+                } else if (p.type === 'approval_required' && p.approval) {
+                    renderApprovalCard(p.approval);
+                }
+            });
+            await listen('reminder-fired', ev => {
+                if (ev.payload) appendMsg('assistant', ev.payload);
+            });
+        }
+
+        sendBtn.addEventListener('click', () => sendMessage());
+        promptEl.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+        clearBtn.addEventListener('click', async () => {
+            await window.__TAURI__.core.invoke('agent_clear_history');
+            await loadHistory();
+        });
+        document.querySelectorAll('.chip').forEach(btn => {
+            btn.addEventListener('click', () => sendMessage(btn.dataset.q));
+        });
+
+        setupEvents();
+        loadHistory();
+    </script>
+</body>
+</html>

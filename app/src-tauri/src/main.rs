@@ -1,8 +1,11 @@
 mod stt;
 
+use naku_core::agent::{resume_agent_turn, run_agent_turn, AgentEvent, AgentRunOutcome, PausedAgentRun, PendingApproval};
+use naku_core::llm::ChatMessage;
+use naku_core::memory::{now_unix, AgentMemory};
 use naku_core::{apply_dismissed, fetch_raw_emails, filter_emails, mark_email_read, merge_summaries, summarize_emails, validate_draft, AppSettings, EmailSummary, send_email, speak};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 type SettingsState = Mutex<AppSettings>;
@@ -11,6 +14,8 @@ type VoiceState = Mutex<stt::VoiceEngine>;
 type EmailCountState = Mutex<usize>;
 type DismissedState = Mutex<Vec<String>>;
 type SummaryCacheState = Mutex<HashMap<String, EmailSummary>>;
+type MemoryState = Arc<Mutex<AgentMemory>>;
+type PausedRunState = Mutex<Option<PausedAgentRun>>;
 
 /// Chỉ nói khi số lượng email TĂNG so với lần poll trước và TTS đang bật.
 fn should_announce(prev: usize, current: usize, tts_enabled: bool) -> bool {
@@ -238,8 +243,167 @@ fn open_settings(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ===== AI Agent commands =====
+
+#[tauri::command]
+fn open_agent_chat(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("chat") {
+        win.show().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let win = WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("chat.html".into()))
+        .title("Naku Agent")
+        .inner_size(440.0, 620.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Failed to create chat window: {}", e))?;
+    win.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct AgentTurnResult {
+    status: String,
+    reply: Option<String>,
+    approval: Option<PendingApproval>,
+}
+
+fn handle_agent_outcome(
+    outcome: AgentRunOutcome,
+    paused_state: &State<'_, PausedRunState>,
+    settings: &AppSettings,
+    app: &AppHandle,
+) -> AgentTurnResult {
+    match outcome {
+        AgentRunOutcome::Completed { reply } => {
+            if settings.tts_enabled && !reply.trim().is_empty() {
+                let short: String = reply.chars().take(180).collect();
+                let _ = speak(&short, &settings.tts_voice);
+            }
+            if let Some(win) = app.get_webview_window("pet") {
+                let preview: String = reply.chars().take(120).collect();
+                let _ = win.emit("pet-said", preview);
+            }
+            AgentTurnResult {
+                status: "completed".to_string(),
+                reply: Some(reply),
+                approval: None,
+            }
+        }
+        AgentRunOutcome::NeedsApproval { approval, state } => {
+            *paused_state.lock().unwrap() = Some(state);
+            AgentTurnResult {
+                status: "needs_approval".to_string(),
+                reply: None,
+                approval: Some(approval),
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn agent_send_message(
+    message: String,
+    settings: State<'_, SettingsState>,
+    memory: State<'_, MemoryState>,
+    paused_state: State<'_, PausedRunState>,
+    app: AppHandle,
+) -> Result<AgentTurnResult, String> {
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        return Err("Tin nhắn trống".to_string());
+    }
+    // Clear any stale paused run when starting a new prompt.
+    *paused_state.lock().unwrap() = None;
+
+    let settings_snapshot = settings.lock().unwrap().clone();
+    let mem_arc = memory.inner().clone();
+    let app_clone = app.clone();
+
+    let res = run_agent_turn(&message, &settings_snapshot, &mem_arc, move |ev| {
+        let _ = app_clone.emit("agent-event", &ev);
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => Ok(handle_agent_outcome(outcome, &paused_state, &settings_snapshot, &app)),
+        Err(err) => {
+            let _ = app.emit("agent-event", AgentEvent::Error { message: err.clone() });
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+async fn agent_resolve_approval(
+    approved: bool,
+    settings: State<'_, SettingsState>,
+    memory: State<'_, MemoryState>,
+    paused_state: State<'_, PausedRunState>,
+    app: AppHandle,
+) -> Result<AgentTurnResult, String> {
+    let paused = paused_state
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| "Không có yêu cầu nào đang chờ xác nhận".to_string())?;
+
+    let settings_snapshot = settings.lock().unwrap().clone();
+    let mem_arc = memory.inner().clone();
+    let app_clone = app.clone();
+
+    let res = resume_agent_turn(paused, approved, &settings_snapshot, &mem_arc, move |ev| {
+        let _ = app_clone.emit("agent-event", &ev);
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => Ok(handle_agent_outcome(outcome, &paused_state, &settings_snapshot, &app)),
+        Err(err) => {
+            let _ = app.emit("agent-event", AgentEvent::Error { message: err.clone() });
+            Err(err)
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct AgentHistoryPayload {
+    messages: Vec<ChatMessage>,
+    pending_approval: Option<PendingApproval>,
+}
+
+#[tauri::command]
+fn agent_get_history(
+    memory: State<'_, MemoryState>,
+    paused_state: State<'_, PausedRunState>,
+) -> AgentHistoryPayload {
+    let mem = memory.lock().unwrap();
+    let pending = paused_state
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|p| p.pending.clone());
+    AgentHistoryPayload {
+        messages: mem.history.clone(),
+        pending_approval: pending,
+    }
+}
+
+#[tauri::command]
+fn agent_clear_history(
+    memory: State<'_, MemoryState>,
+    paused_state: State<'_, PausedRunState>,
+) -> Result<(), String> {
+    *paused_state.lock().unwrap() = None;
+    let mut mem = memory.lock().unwrap();
+    mem.clear_history();
+    mem.save()
+}
+
 fn main() {
     let settings = AppSettings::load().unwrap_or_default();
+    let memory = Arc::new(Mutex::new(AgentMemory::load()));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -248,6 +412,8 @@ fn main() {
         .manage(Mutex::new(0usize)) // EMAIL_COUNT
         .manage(Mutex::new(Vec::<String>::new())) // DISMISSED
         .manage(Mutex::new(HashMap::<String, EmailSummary>::new())) // SUMMARY_CACHE
+        .manage(memory.clone())
+        .manage(Mutex::new(None::<PausedAgentRun>))
         .invoke_handler(tauri::generate_handler![
             get_emails,
             approve_email,
@@ -257,12 +423,47 @@ fn main() {
             test_connection,
             open_settings,
             set_listening,
-            speak_line
+            speak_line,
+            open_agent_chat,
+            agent_send_message,
+            agent_resolve_approval,
+            agent_get_history,
+            agent_clear_history
         ])
-        .setup(|app| {
+        .setup(move |app| {
             // Khởi động audio worker (thread riêng sở hữu cpal stream)
             let engine = stt::spawn_worker(app.handle().clone());
             app.manage(Mutex::new(engine));
+
+            // Background loop: kiểm tra nhắc việc (reminders) mỗi 15 giây
+            let app_handle = app.handle().clone();
+            let mem_bg = memory.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    let due = {
+                        let mut m = mem_bg.lock().unwrap();
+                        let items = m.pop_due_reminders(now_unix());
+                        if !items.is_empty() {
+                            let _ = m.save();
+                        }
+                        items
+                    };
+                    for r in due {
+                        let msg = format!("⏰ Nhắc việc: {}", r.message);
+                        let _ = app_handle.emit("reminder-fired", &msg);
+                        if let Some(win) = app_handle.get_webview_window("pet") {
+                            let _ = win.emit("pet-said", &msg);
+                        }
+                        if let Some(s) = app_handle.try_state::<SettingsState>() {
+                            let cfg = s.lock().unwrap().clone();
+                            if cfg.tts_enabled {
+                                let _ = speak(&format!("Nhắc bạn: {}", r.message), &cfg.tts_voice);
+                            }
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

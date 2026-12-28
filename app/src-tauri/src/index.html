@@ -146,6 +146,26 @@
         #mic-btn.on {
             background: rgba(30, 144, 255, 0.85);
         }
+        #chat-btn {
+            position: absolute;
+            top: 8px;
+            right: 10px;
+            width: 24px;
+            height: 24px;
+            background: rgba(30, 111, 235, 0.85);
+            border-radius: 50%;
+            color: white;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            z-index: 101;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+        }
+        #chat-btn:hover {
+            background: #1e90ff;
+        }
         #pet.listening {
             animation: listen-pulse 1.6s infinite;
         }
@@ -210,6 +230,7 @@
 <body>
     <div id="pet-wrap">
         <img id="pet" src="assets/avatar.jpg" alt="Naku" draggable="false">
+        <div id="chat-btn" title="Mở Naku Agent Chat">💬</div>
         <div id="mic-btn">🎙</div>
         <div id="settings-btn">⚙</div>
     </div>
@@ -290,6 +311,11 @@
         });
 
         settingsBtn.addEventListener('click', openSettings);
+        document.getElementById('chat-btn').addEventListener('click', async () => {
+            if (window.__TAURI__) {
+                await window.__TAURI__.core.invoke('open_agent_chat');
+            }
+        });
 
         // ===== Voice: nút mic + bong bóng transcript =====
         const micBtn = document.getElementById('mic-btn');
@@ -348,6 +374,21 @@
             await listen('pet-command', ev => {
                 if (ev.payload === 'show_panel') {
                     loadEmails().then(() => { panel.style.display = 'block'; });
+                }
+            });
+            // Câu hỏi tự nhiên qua giọng nói -> mở chat & gửi cho AI Agent
+            await listen('voice-agent-query', async ev => {
+                const q = ev.payload;
+                if (!q) return;
+                showBubble('🤔 ' + q, false);
+                try {
+                    const res = await window.__TAURI__.core.invoke('agent_send_message', { message: q });
+                    if (res && res.status === 'needs_approval') {
+                        await window.__TAURI__.core.invoke('open_agent_chat');
+                        showBubble('⚠️ Cần bạn xác nhận trên Naku Agent', true);
+                    }
+                } catch (e) {
+                    showBubble('❌ ' + e, false);
                 }
             });
         }

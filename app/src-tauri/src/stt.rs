@@ -24,6 +24,14 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn strip_wake_words(text: &str) -> String {
+    let mut s = text.to_lowercase();
+    for w in WAKE_WORDS {
+        s = s.replace(w, "");
+    }
+    s.trim().to_string()
+}
+
 /// Keep only the last `keep` samples — buffer audio không được phình vô hạn
 /// khi bật chế độ nghe (~64KB/giờ nếu không cắt).
 fn trim_keep_tail(buf: &mut Vec<f32>, keep: usize) {
@@ -592,7 +600,12 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                                     if let Some(cmd) = parse_command(&text) {
                                         execute_command(&app, &tx, cmd);
                                     } else {
-                                        pet_reply(&app, "Dạ, em nghe rồi!");
+                                        let stripped = strip_wake_words(&text);
+                                        if stripped.chars().count() >= 4 {
+                                            let _ = app.emit("voice-agent-query", stripped);
+                                        } else {
+                                            pet_reply(&app, "Dạ, em nghe rồi!");
+                                        }
                                     }
                                     woke_at = Some(Instant::now());
                                 }
@@ -600,6 +613,10 @@ pub fn spawn_worker(app: AppHandle) -> VoiceEngine {
                                 // Đang chờ lệnh sau wake
                                 woke_at = None;
                                 execute_command(&app, &tx, cmd);
+                            } else if text.chars().count() >= 4 {
+                                // Lệnh tự nhiên -> gửi sang AI Agent
+                                woke_at = None;
+                                let _ = app.emit("voice-agent-query", text.clone());
                             }
                         }
                         Err(e) => eprintln!("[naku] STT: {e}"),
